@@ -35,6 +35,11 @@ if [ ! -f "$MODEL" ]; then
   curl -L -C - -o "$MODEL" \
     "https://hf-mirror.com/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf"
 fi
+EMBED_MODEL="$HOME/.local/share/ai/models/bge-small-zh-v1.5-q8_0.gguf"
+if [ ! -f "$EMBED_MODEL" ]; then
+  curl -L -C - -o "$EMBED_MODEL" \
+    "https://hf-mirror.com/CompendiumLabs/bge-small-zh-v1.5-gguf/resolve/main/bge-small-zh-v1.5-q8_0.gguf"
+fi
 
 say "5/6 配置与数据目录"
 mkdir -p "$HOME/.config/nea" "$HOME/.local/share/nea"
@@ -47,8 +52,10 @@ grep -q '.local/bin' "$HOME/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/.lo
 say "6/6 systemd 用户服务"
 mkdir -p "$HOME/.config/systemd/user"
 cp "$REPO/config/nead.service" "$HOME/.config/systemd/user/nead.service"
+cp "$REPO/config/nea-embed.service" "$HOME/.config/systemd/user/nea-embed.service"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 systemctl --user daemon-reload
 systemctl --user enable --now nead
+systemctl --user enable --now nea-embed
 
 say "完成。试试：nea \"你好\""

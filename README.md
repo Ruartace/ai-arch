@@ -87,6 +87,13 @@ nea stats            # 本月/今日用量与预算占比
   - 角色定义在 `nead.json` 的 `roles`：`system_suffix`（追加系统提示）、`route`（local/cloud/auto）、`max_tokens`
   - 内置示例：`reviewer`（复核者，走云）、`router`（分类器，走本地只输出标签）
 
+## RAG（P3）
+
+- embedding：`nea-embed.service`（llama-server `--embedding --pooling cls`，`127.0.0.1:18090`，模型 `bge-small-zh-v1.5-q8_0.gguf` 26MB）
+- `nea rag index [dir...]`：默认索引 `~/devops` + `~/Projects/ai-arch/docs` 的 .md/.txt（可在 `~/.config/nea/rag.json` 配 `dirs`），分块 420 字/重叠 60，存 `~/.local/share/nea/rag/index.jsonl`
+- `nea rag status`：查看索引块数/文件数/维度
+- `nea rag "问题"`：检索 top-3 片段 → 拼 prompt → 回答（短走本地、长自动走云）；资料不足会直说
+
 ## 已知坑（这台机器）
 
 - **Vulkan 分块 prefill 会挂**：Intel UHD (JSL) 上栏杆，prompt 超过 ubatch 时分块 prefill 会 `device lost`。规避：`-c 2048 -ub 2048 -b 2048`（整块一次过），因此工具输出/聊天历史都压进 2048 上下文。

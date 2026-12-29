@@ -333,6 +333,14 @@ func main() {
 		runRollback(args[1:])
 	case "stats":
 		runStats(args[1:])
+	case "rag":
+		if len(args) >= 2 && args[1] == "index" {
+			ragIndex(args[2:])
+		} else if len(args) >= 2 && args[1] == "status" {
+			ragStatus()
+		} else {
+			ragQuery(route, strings.Join(args[1:], " "))
+		}
 	default:
 		oneShot(route, args)
 	}
