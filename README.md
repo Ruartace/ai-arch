@@ -109,11 +109,22 @@ nea stats            # 本月/今日用量与预算占比
 - 网关/云端错误会翻译成人话：连不上 nead → `systemctl --user start nead`；`local unavailable` → 看 `llama-server.log` 或 `nea -m cloud`；`budget exceeded` → 调 `budget.monthly_cloud_token_limit`
 - `nead` 云上游 `ResponseHeaderTimeout=90s` 防挂死；`healthz` 增加 `cloud_base_set` / `cloud_key_set` 便于排查
 
+## 评测循环（`nea eval`）
+
+- `nea eval`：跑 12 条回归用例（工具选择×5、失败自纠×1、写操作×2、自动路由×2、RAG×2），逐条 ✓/✗ 带耗时，结果追加 `~/.local/share/nea/eval-log.jsonl`
+- `nea eval --list` 看用例清单；`nea eval --only 07` 单跑某条
+- 用例内置在 `cmd/nea/eval.go`（改断言/加用例直接改代码重编译）；agent 类用例强制 `Route=local` 评的就是本地模型
+- 用法定例：改 prompt/参数/换模型后跑一遍 `nea eval`，对比通过率
+
 ## 已知坑（这台机器）
 
-- **Vulkan 分块 prefill 会挂**：Intel UHD (JSL) 上栏杆，prompt 超过 ubatch 时分块 prefill 会 `device lost`。规避：`-c 2048 -ub 2048 -b 2048`（整块一次过），因此工具输出/聊天历史都压进 2048 上下文。
+- **Vulkan `device lost` 与 ubatch 几何相关**（Intel UHD JSL，2026-12-29 实测）：
+  - 老驱动（vulkan-intel 26.2.7）：分块 prefill 挂 → 当时用 `-ub 2048` 整块过（pp≈14 t/s）
+  - 新驱动（26.3.3，全量升级后）：`-ub 512/2048` 在 prompt ≥~1100 token 必挂；**`-ub 1024` 稳定且快**（warm prefill 44~88 t/s，1812 token 都过）→ 现行配置 `-c 2048 -ub 1024 -b 2048`
+  - 驱动升级后首次跑 `llama-bench --no-warmup` 会因 shader 缓存重建虚低，带 warmup 复测为准
 - `nead` 收到上游 `Compute error` 时会自动 hard-kill llama-server 并重试一次（自愈）。
 - 显存与内存共享（UMA），推理时别开大内存程序。
+- **别做 partial upgrade**：`pacman -S <几个包>` 会把 `vulkan-intel` 等升成缺依赖（曾缺 `libdisplay-info.so.4`）→ Vulkan 加载失败、推理**静默退回 CPU**（pp 14→4.9 t/s，全线变慢还以为是过热）。装依赖一律 `pacman -Syu`；自检：`vulkaninfo --summary | grep deviceName` 应见 Intel UHD，`llama-bench --list-devices` 应见 Vulkan0。
 
 ## 安全边界
 

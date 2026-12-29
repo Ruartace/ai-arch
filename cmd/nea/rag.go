@@ -250,20 +250,14 @@ func ragDisplayPath(p string) string {
 	return p
 }
 
-func ragQuery(route string, question string) {
-	if strings.TrimSpace(question) == "" {
-		fmt.Println("用法: nea rag \"问题\" | nea rag index [dir...] | nea rag status")
-		return
-	}
+func ragAnswer(route string, question string) (string, error) {
 	chunks, err := loadRagIndex()
 	if err != nil || len(chunks) == 0 {
-		fmt.Println("还没有索引，先跑: nea rag index")
-		return
+		return "", fmt.Errorf("还没有索引，先跑: nea rag index")
 	}
 	qv, err := embedTexts([]string{question})
 	if err != nil {
-		fmt.Println("失败:", err)
-		return
+		return "", err
 	}
 	q := qv[0]
 	type scored struct {
@@ -283,8 +277,7 @@ func ragQuery(route string, question string) {
 	}
 	sort.Slice(ss, func(a, b int) bool { return ss[a].s > ss[b].s })
 	if len(ss) == 0 {
-		fmt.Println("检索失败：索引维度与当前 embedding 模型不一致？请重建索引: nea rag index")
-		return
+		return "", fmt.Errorf("检索失败：索引维度与当前 embedding 模型不一致？请重建索引: nea rag index")
 	}
 	var sb strings.Builder
 	sb.WriteString("下面是从本地资料检索到的片段：\n")
@@ -294,7 +287,15 @@ func ragQuery(route string, question string) {
 	}
 	fmt.Fprintf(&sb, "\n问题：%s\n请只依据上面的资料回答（中文简短）；资料不足就直说“资料里没有”。", question)
 	msgs := []msg{{Role: "system", Content: systemPrompt()}, {Role: "user", Content: sb.String()}}
-	if _, err := streamChat(msgs, route); err != nil {
+	return streamChat(msgs, route)
+}
+
+func ragQuery(route string, question string) {
+	if strings.TrimSpace(question) == "" {
+		fmt.Println("用法: nea rag \"问题\" | nea rag index [dir...] | nea rag status")
+		return
+	}
+	if _, err := ragAnswer(route, question); err != nil {
 		fmt.Println("[错误]", err)
 		os.Exit(1)
 	}

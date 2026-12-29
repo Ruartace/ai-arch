@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,7 +26,7 @@ const (
 	agentLogFile  = "agent-log.jsonl"
 )
 
-const agentPolicy = "\n\n[agent 规则] 工具调用失败时：不要反问用户、不要放弃，立即根据错误提示（如 Did you mean / 父目录列表）再次调用工具重试；只有在拿到结果或确认无法完成时才用文字回答。新建/整文件覆盖用 fs_write，局部修改优先 fs_edit，删文件/目录用 fs_trash（都会生成可用 nea undo 撤销的事务）；看服务/系统状态可用 run_cmd（仅白名单只读命令，无 shell）；不要声称做了没有通过工具完成的事。"
+const agentPolicy = "\n\n[agent 规则] 工具报错不要放弃、别反问用户，按错误提示（含 Did you mean/父目录列表）重试；改文件优先 fs_edit，整文件 fs_write，删用 fs_trash（都能 nea undo）；查状态用 run_cmd；用户给了路径就用它别换成~；没调工具别声称做了。"
 
 type apiToolCall struct {
 	ID       string `json:"id"`
@@ -61,124 +62,32 @@ type agentResp struct {
 }
 
 func agentTools() []map[string]any {
+	t := func(name, desc string, props map[string]any, req ...string) map[string]any {
+		params := map[string]any{"type": "object", "properties": props}
+		if len(req) > 0 {
+			params["required"] = req
+		}
+		return map[string]any{"type": "function", "function": map[string]any{
+			"name": name, "description": desc, "parameters": params,
+		}}
+	}
 	return []map[string]any{
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "fs_list",
-				"description": "List files and directories at a path. Read-only.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"path": map[string]any{"type": "string", "description": "Directory path, ~ allowed"},
-					},
-					"required": []string{"path"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "fs_read",
-				"description": "Read a text file (output truncated to fit the context). Read-only.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"path": map[string]any{"type": "string", "description": "File path, ~ allowed"},
-					},
-					"required": []string{"path"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "fs_search",
-				"description": "Search file names (case-insensitive substring) under a directory. Read-only; skips .git/node_modules/cache.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"path":    map[string]any{"type": "string", "description": "Root directory, ~ allowed, default ~; pass the user's mentioned directory here"},
-						"pattern": map[string]any{"type": "string", "description": "Substring to match in file names"},
-					},
-					"required": []string{"pattern"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "sys_info",
-				"description": "Get system info: hostname, kernel, uptime, load, memory, disk usage. Read-only.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "fs_write",
-				"description": "Write text content to a file (creates parent dirs; overwrite keeps an undoable backup). Only inside allowed workspace roots. Every write is a transaction undoable with `nea undo`.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"path":    map[string]any{"type": "string", "description": "File path under an allowed root, ~ allowed"},
-						"content": map[string]any{"type": "string", "description": "Full text content to write"},
-					},
-					"required": []string{"path", "content"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "fs_edit",
-				"description": "Replace exactly one occurrence of 'old' text with 'new' text inside a file (preferred for small modifications). Only inside allowed workspace roots. Creates an undoable transaction.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"path": map[string]any{"type": "string", "description": "File path under an allowed root, ~ allowed"},
-						"old":  map[string]any{"type": "string", "description": "Exact text to find (must appear exactly once)"},
-						"new":  map[string]any{"type": "string", "description": "Replacement text"},
-					},
-					"required": []string{"path", "old", "new"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "fs_trash",
-				"description": "Move a file or directory into the undoable trash (not permanent delete). Inside allowed workspace roots only. Restore with `nea undo`.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"path": map[string]any{"type": "string", "description": "File or directory path under an allowed root, ~ allowed"},
-					},
-					"required": []string{"path"},
-				},
-			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "run_cmd",
-				"description": "Run a whitelisted READ-ONLY command via argv array (no shell). Allowed: systemctl --user status <unit>, systemctl --failed, free -h, df -h, uname -a, ip addr, ss -tlnp, ps aux, git status/log/diff... Output truncated.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"argv": map[string]any{
-							"type":        "array",
-							"items":       map[string]any{"type": "string"},
-							"description": "Command and arguments as an array, e.g. [\"systemctl\",\"--user\",\"status\",\"nead\"]",
-						},
-					},
-					"required": []string{"argv"},
-				},
-			},
-		},
+		t("fs_list", "List a directory (read-only).",
+			map[string]any{"path": map[string]any{"type": "string"}}, "path"),
+		t("fs_read", "Read a text file (read-only, truncated).",
+			map[string]any{"path": map[string]any{"type": "string"}}, "path"),
+		t("fs_search", "Find file names containing pattern under a directory (read-only).",
+			map[string]any{"path": map[string]any{"type": "string", "description": "root dir, default ~; use the user's dir"},
+				"pattern": map[string]any{"type": "string"}}, "pattern"),
+		t("sys_info", "System info: load/memory/disk (read-only).", map[string]any{}),
+		t("fs_write", "Write whole file inside workspace roots (~/Projects); undoable.",
+			map[string]any{"path": map[string]any{"type": "string"}, "content": map[string]any{"type": "string"}}, "path", "content"),
+		t("fs_edit", "Replace one unique old text with new in a file (prefer for edits); undoable.",
+			map[string]any{"path": map[string]any{"type": "string"}, "old": map[string]any{"type": "string"}, "new": map[string]any{"type": "string"}}, "path", "old", "new"),
+		t("fs_trash", "Move file/dir to undoable trash (workspace roots only).",
+			map[string]any{"path": map[string]any{"type": "string"}}, "path"),
+		t("run_cmd", "Run whitelisted read-only cmd argv (no shell): systemctl --user status <unit> | --failed, free -h, df -h, uname -a, ip addr, ss -tlnp, ps aux, git status/log/diff.",
+			map[string]any{"argv": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}, "argv"),
 	}
 }
 
@@ -443,7 +352,7 @@ func toolFSSearch(args map[string]any) (string, error) {
 	needle := strings.ToLower(pattern)
 	skipDirs := map[string]bool{
 		".git": true, "node_modules": true, ".cache": true, ".venv": true,
-		"venv": true, "__pycache__": true, ".npm": true, ".mozilla": true,
+		"venv": true, "__pycache__": true, ".npm": true, ".mozilla": true, ".local": true,
 	}
 	const maxResults = 40
 	const maxVisited = 20000
@@ -487,6 +396,13 @@ func toolFSSearch(args map[string]any) (string, error) {
 	if len(out) == 0 {
 		return fmt.Sprintf("no matches for %q under %s (visited %d entries)", pattern, root, visited), nil
 	}
+	sort.Slice(out, func(i, j int) bool {
+		di, dj := strings.Count(out[i], "/"), strings.Count(out[j], "/")
+		if di != dj {
+			return di < dj
+		}
+		return len(out[i]) < len(out[j])
+	})
 	msg := strings.Join(out, "\n")
 	if truncated {
 		msg += fmt.Sprintf("\n(... results truncated: %d shown, visited %d entries)", len(out), visited)
@@ -910,11 +826,25 @@ func agentRun(route string, task string, yes bool) {
 }
 
 func agentExec(route string, task string, yes bool, verbose bool) (string, error) {
-	var ttyReader *bufio.Reader
 	msgs := []apiMessage{
 		{Role: "system", Content: systemPrompt() + agentPolicy},
 		{Role: "user", Content: task},
 	}
+	return agentLoopCore(route, msgs, yes, verbose, true)
+}
+
+func isJunkAnswer(s string) bool {
+	t := strings.TrimSpace(s)
+	t = strings.NewReplacer("＜", "<", "＞", ">", "\u200b", "", "\n", "").Replace(t)
+	if t == "" || t == "(空)" {
+		return true
+	}
+	return len(t) <= 24 && strings.Contains(t, "tool_call")
+}
+
+// agentLoopCore 是带工具的多步循环：msgs 为完整对话起点（含 system/history/user）。
+func agentLoopCore(route string, msgs []apiMessage, yes bool, verbose bool, printFinal bool) (string, error) {
+	var ttyReader *bufio.Reader
 	tools := agentTools()
 	for step := 1; step <= agentMaxSteps; step++ {
 		req := agentReq{Model: routeModel(route), Messages: msgs, Tools: tools, Stream: false, Temperature: 0}
@@ -954,7 +884,15 @@ func agentExec(route string, task string, yes bool, verbose bool) (string, error
 			if c, ok := m.Content.(string); ok {
 				answer = c
 			}
-			if verbose {
+			if isJunkAnswer(answer) && step < agentMaxSteps {
+				logAgent(map[string]any{"type": "junk_retry", "step": step})
+				msgs = append(msgs,
+					apiMessage{Role: "assistant", Content: answer},
+					apiMessage{Role: "user", Content: "（格式错误：不要输出 <tool_call> 之类的标签字样。请直接给出最终答案，或发起工具调用。）"},
+				)
+				continue
+			}
+			if verbose && printFinal {
 				fmt.Println(answer)
 			}
 			logAgent(map[string]any{"type": "final", "steps": step})
@@ -1005,4 +943,18 @@ func agentExec(route string, task string, yes bool, verbose bool) (string, error
 	}
 	logAgent(map[string]any{"type": "max_steps"})
 	return "", fmt.Errorf("达到步数上限 (%d)", agentMaxSteps)
+}
+
+// chatAgentTurn 是 chat 的一轮：带工具、带历史（历史只含对话文本，不含中间工具消息）。
+func chatAgentTurn(route string, history []msg, line string) (string, error) {
+	msgs := []apiMessage{{Role: "system", Content: systemPrompt() + agentPolicy}}
+	for _, h := range history {
+		msgs = append(msgs, apiMessage{Role: h.Role, Content: h.Content})
+	}
+	msgs = append(msgs, apiMessage{Role: "user", Content: line})
+	answer, err := agentLoopCore(route, msgs, false, true, false)
+	if err == nil {
+		fmt.Printf("nea> %s\n", answer)
+	}
+	return answer, err
 }

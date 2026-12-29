@@ -4,8 +4,8 @@ set -euo pipefail
 
 say() { printf '\n== %s ==\n' "$*"; }
 
-say "1/6 pacman 依赖"
-sudo pacman -S --needed --noconfirm base-devel cmake ninja git go python \
+say "1/6 pacman 依赖（整机升级，勿用 -S 造成 partial upgrade）"
+sudo pacman -Syu --needed --noconfirm base-devel cmake ninja git go python \
   vulkan-headers vulkan-icd-loader vulkan-tools shaderc vulkan-intel aria2
 
 say "2/6 llama.cpp（Vulkan + 本机指令集）"

@@ -216,10 +216,9 @@ func trimHistory(h []msg) []msg {
 }
 
 func chatLoop(route string) {
-	sys := systemPrompt()
 	var history []msg
 	in := bufio.NewScanner(os.Stdin)
-	fmt.Println("nea chat — /clear 清空 /remember <文字> 写长期记忆 /exit 退出")
+	fmt.Println("nea chat（带工具：能看文件/系统/服务；写 ~/Projects 前会确认）— /clear 清空 /remember <文字> /exit 退出")
 	for {
 		fmt.Print("\n你> ")
 		if !in.Scan() {
@@ -248,13 +247,9 @@ func chatLoop(route string) {
 			}
 			continue
 		}
-		msgs := []msg{{Role: "system", Content: sys}}
-		msgs = append(msgs, history...)
-		msgs = append(msgs, msg{Role: "user", Content: line})
-		fmt.Print("nea> ")
-		reply, err := streamChat(msgs, route)
+		reply, err := chatAgentTurn(route, history, line)
 		if err != nil {
-			fmt.Println("[错误]", err)
+			fmt.Println("[错误]", err.Error()+errorHint(err.Error()))
 			continue
 		}
 		history = append(history, msg{Role: "user", Content: line}, msg{Role: "assistant", Content: reply})
@@ -372,6 +367,8 @@ func main() {
 		runStats(args[1:])
 	case "doctor":
 		runDoctor(args[1:])
+	case "eval":
+		runEval(args[1:])
 	case "rag":
 		if len(args) >= 2 && args[1] == "index" {
 			ragIndex(args[2:])
