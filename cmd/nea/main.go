@@ -159,8 +159,8 @@ func streamChat(messages []msg, route string) (string, error) {
 }
 
 func trimHistory(h []msg) []msg {
-	const maxMsgs = 12
-	const maxChars = 6000
+	const maxMsgs = 8
+	const maxChars = 1200
 	if len(h) > maxMsgs {
 		h = h[len(h)-maxMsgs:]
 	}

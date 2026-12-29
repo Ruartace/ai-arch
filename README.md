@@ -43,6 +43,12 @@ nea do "列出 ~/Projects/ai-arch 并一句话总结 README"   # 只读 agent（
 - `~/.config/nea/profile.md` + `~/.local/share/nea/memory.md`：人格与长期记忆
 - 数据：`~/.local/share/nea/usage.jsonl`（用量）、`llama-server.log`
 
+## 已知坑（这台机器）
+
+- **Vulkan 分块 prefill 会挂**：Intel UHD (JSL) 上栏杆，prompt 超过 ubatch 时分块 prefill 会 `device lost`。规避：`-c 2048 -ub 2048 -b 2048`（整块一次过），因此工具输出/聊天历史都压进 2048 上下文。
+- `nead` 收到上游 `Compute error` 时会自动 hard-kill llama-server 并重试一次（自愈）。
+- 显存与内存共享（UMA），推理时别开大内存程序。
+
 ## 安全边界
 
 - 网关和 llama-server 都只监听 127.0.0.1

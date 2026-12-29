@@ -14,7 +14,7 @@ import (
 
 const (
 	agentMaxSteps   = 6
-	maxToolChars    = 2000
+	maxToolChars    = 1200
 	maxReadBytes    = 64 * 1024
 	agentLogFile    = "agent-log.jsonl"
 )

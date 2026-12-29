@@ -5,7 +5,7 @@
     "llama_server": "~/.local/bin/llama-server",
     "model": "~/.local/share/ai/models/Qwen3-1.7B-Q4_K_M.gguf",
     "port": 18080,
-    "extra_args": ["-c", "4096", "-ngl", "99", "-t", "4", "--jinja"],
+    "extra_args": ["-c", "2048", "-ub", "2048", "-b", "2048", "-ngl", "99", "-t", "4", "--jinja"],
     "disable_thinking": true,
     "max_tokens": 384,
     "idle_timeout_min": 10,
