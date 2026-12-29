@@ -33,7 +33,7 @@ nea chat                    # 交互会话（/clear /remember /exit）
 journalctl -b | nea "总结错误"
 nea remember "我的笔记本是 arch-rte，Vulkan 跑 llama.cpp"
 nea -m cloud "难题走云"
-nea do "列出 ~/Projects/ai-arch 并一句话总结 README"   # 只读 agent（M1：fs_list/fs_read，日志 ~/.local/share/nea/agent-log.jsonl）
+nea do "列出 ~/Projects/ai-arch 并一句话总结 README"   # 只读 agent（M2：fs_list/fs_read/fs_search/sys_info，日志 ~/.local/share/nea/agent-log.jsonl）
 ```
 
 ## 配置

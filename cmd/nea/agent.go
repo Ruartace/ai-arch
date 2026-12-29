@@ -8,16 +8,21 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
 const (
-	agentMaxSteps   = 6
-	maxToolChars    = 1200
-	maxReadBytes    = 64 * 1024
-	agentLogFile    = "agent-log.jsonl"
+	agentMaxSteps = 6
+	maxToolChars  = 1200
+	maxReadBytes  = 64 * 1024
+	agentLogFile  = "agent-log.jsonl"
 )
+
+const agentPolicy = "\n\n[agent 规则] 工具调用失败时：不要反问用户、不要放弃，立即根据错误提示（如 Did you mean / 父目录列表）再次调用工具重试；只有在拿到结果或确认无法完成时才用文字回答。"
 
 type apiToolCall struct {
 	ID       string `json:"id"`
@@ -72,13 +77,39 @@ func agentTools() []map[string]any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "fs_read",
-				"description": "Read a text file (max 2000 chars returned). Read-only.",
+				"description": "Read a text file (output truncated to fit the context). Read-only.",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"path": map[string]any{"type": "string", "description": "File path, ~ allowed"},
 					},
 					"required": []string{"path"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "fs_search",
+				"description": "Search file names (case-insensitive substring) under a directory. Read-only; skips .git/node_modules/cache.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path":    map[string]any{"type": "string", "description": "Root directory, ~ allowed, default ~; pass the user's mentioned directory here"},
+						"pattern": map[string]any{"type": "string", "description": "Substring to match in file names"},
+					},
+					"required": []string{"pattern"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "sys_info",
+				"description": "Get system info: hostname, kernel, uptime, load, memory, disk usage. Read-only.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{},
 				},
 			},
 		},
@@ -93,6 +124,10 @@ func expandTilde(p string) string {
 	if strings.HasPrefix(p, "~/") {
 		h, _ := os.UserHomeDir()
 		return filepath.Join(h, p[2:])
+	}
+	if strings.HasPrefix(p, "~") && len(p) > 1 {
+		h, _ := os.UserHomeDir()
+		return filepath.Join(h, p[1:])
 	}
 	return p
 }
@@ -121,6 +156,9 @@ func toolFSList(args map[string]any) (string, error) {
 	}
 	ents, err := os.ReadDir(abs)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("no such directory: %s%s", abs, parentListingHint(abs))
+		}
 		return "", err
 	}
 	var sb strings.Builder
@@ -156,16 +194,238 @@ func toolFSRead(args map[string]any) (string, error) {
 	}
 	f, err := os.Open(abs)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("no such file: %s%s", abs, parentListingHint(abs))
+		}
 		return "", err
 	}
 	defer f.Close()
 	b, _ := io.ReadAll(io.LimitReader(f, maxReadBytes))
-	s := string(b)
+	return string(b), nil
+}
+
+func cropRunes(s string, max int) string {
 	r := []rune(s)
-	if len(r) > maxToolChars {
-		s = string(r[:maxToolChars]) + fmt.Sprintf("\n(truncated, file read %d bytes)", len(b))
+	if len(r) <= max {
+		return s
 	}
-	return s, nil
+	return string(r[:max]) + fmt.Sprintf("\n(truncated; total %d chars)", len(r))
+}
+
+func humanBytes(n uint64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := uint64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+func utsString(arr []int8) string {
+	bs := make([]byte, 0, len(arr))
+	for _, c := range arr {
+		if c == 0 {
+			break
+		}
+		bs = append(bs, byte(c))
+	}
+	return string(bs)
+}
+
+func toolSysInfo(args map[string]any) (string, error) {
+	var b strings.Builder
+	if h, err := os.Hostname(); err == nil {
+		fmt.Fprintf(&b, "hostname: %s\n", h)
+	}
+	var u syscall.Utsname
+	if syscall.Uname(&u) == nil {
+		fmt.Fprintf(&b, "kernel: %s %s\n", utsString(u.Sysname[:]), utsString(u.Release[:]))
+	}
+	if data, err := os.ReadFile("/proc/uptime"); err == nil {
+		fields := strings.Fields(string(data))
+		if len(fields) > 0 {
+			if secs, err := strconv.ParseFloat(fields[0], 64); err == nil {
+				fmt.Fprintf(&b, "uptime: %s\n", time.Duration(secs*float64(time.Second)).Round(time.Second))
+			}
+		}
+	}
+	if data, err := os.ReadFile("/proc/loadavg"); err == nil {
+		fields := strings.Fields(string(data))
+		if len(fields) >= 3 {
+			fmt.Fprintf(&b, "load: %s %s %s\n", fields[0], fields[1], fields[2])
+		}
+	}
+	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
+		var total, avail string
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "MemTotal:") {
+				fields := strings.Fields(line)
+				if len(fields) >= 2 {
+					total = fields[1] + " kB"
+				}
+			}
+			if strings.HasPrefix(line, "MemAvailable:") {
+				fields := strings.Fields(line)
+				if len(fields) >= 2 {
+					avail = fields[1] + " kB"
+				}
+			}
+		}
+		fmt.Fprintf(&b, "mem: total %s, available %s\n", total, avail)
+	}
+	for _, mp := range []string{"/", "/home"} {
+		var st syscall.Statfs_t
+		if err := syscall.Statfs(mp, &st); err == nil {
+			total := uint64(st.Blocks) * uint64(st.Bsize)
+			free := uint64(st.Bavail) * uint64(st.Bsize)
+			fmt.Fprintf(&b, "disk %s: total %s, free %s\n", mp, humanBytes(total), humanBytes(free))
+		}
+	}
+	fmt.Fprintf(&b, "cpu: %d cores\n", runtime.NumCPU())
+	return b.String(), nil
+}
+
+func levenshtein(a, b string) int {
+	la, lb := len(a), len(b)
+	prev := make([]int, lb+1)
+	cur := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		cur[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			m := prev[j] + 1
+			if v := cur[j-1] + 1; v < m {
+				m = v
+			}
+			if v := prev[j-1] + cost; v < m {
+				m = v
+			}
+			cur[j] = m
+		}
+		prev, cur = cur, prev
+	}
+	return prev[lb]
+}
+
+func parentListingHint(abs string) string {
+	dir := filepath.Dir(abs)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	baseLower := strings.ToLower(filepath.Base(abs))
+	best, bestD := "", 1<<30
+	var names []string
+	for _, e := range ents {
+		n := e.Name()
+		if d := levenshtein(baseLower, strings.ToLower(n)); d < bestD {
+			bestD, best = d, n
+		}
+		names = append(names, n)
+		if len(names) >= 15 {
+			names = append(names, "...")
+			break
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	msg := fmt.Sprintf(" (parent dir %s contains: %s)", dir, strings.Join(names, ", "))
+	if best != "" && bestD <= 3 {
+		msg += fmt.Sprintf(" Did you mean: %s?", filepath.Join(dir, best))
+	}
+	return msg
+}
+
+func toolFSSearch(args map[string]any) (string, error) {
+	root, _ := args["path"].(string)
+	if strings.TrimSpace(root) == "" {
+		root = "~"
+	}
+	pattern, _ := args["pattern"].(string)
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" {
+		return "", fmt.Errorf("pattern required")
+	}
+	abs, err := filepath.Abs(expandTilde(root))
+	if err != nil {
+		return "", err
+	}
+	if isSensitivePath(abs) {
+		return "", fmt.Errorf("sensitive path denied: %s", abs)
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("no such directory: %s%s", abs, parentListingHint(abs))
+		}
+		return "", err
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("not a directory: %s", abs)
+	}
+	needle := strings.ToLower(pattern)
+	skipDirs := map[string]bool{
+		".git": true, "node_modules": true, ".cache": true, ".venv": true,
+		"venv": true, "__pycache__": true, ".npm": true, ".mozilla": true,
+	}
+	const maxResults = 40
+	const maxVisited = 20000
+	var out []string
+	visited := 0
+	truncated := false
+	_ = filepath.WalkDir(abs, func(p string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if isSensitivePath(p) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		visited++
+		if visited > maxVisited {
+			truncated = true
+			return filepath.SkipAll
+		}
+		if d.IsDir() {
+			if p != abs && skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.Contains(strings.ToLower(d.Name()), needle) {
+			rel, rerr := filepath.Rel(abs, p)
+			if rerr != nil {
+				rel = p
+			}
+			out = append(out, filepath.Join(strings.TrimRight(root, "/"), rel))
+			if len(out) >= maxResults {
+				truncated = true
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	if len(out) == 0 {
+		return fmt.Sprintf("no matches for %q under %s (visited %d entries)", pattern, root, visited), nil
+	}
+	msg := strings.Join(out, "\n")
+	if truncated {
+		msg += fmt.Sprintf("\n(... results truncated: %d shown, visited %d entries)", len(out), visited)
+	}
+	return msg, nil
 }
 
 func runTool(name, rawArgs string) string {
@@ -182,13 +442,21 @@ func runTool(name, rawArgs string) string {
 		out, err = toolFSList(m)
 	case "fs_read":
 		out, err = toolFSRead(m)
+	case "fs_search":
+		out, err = toolFSSearch(m)
+	case "sys_info":
+		out, err = toolSysInfo(m)
 	default:
 		err = fmt.Errorf("unknown tool: %s", name)
 	}
 	if err != nil {
-		return fmt.Sprintf("ERROR: %v. Hint: check the path and retry with an exact existing path.", err)
+		hint := "Hint: check the arguments and retry."
+		if strings.Contains(err.Error(), "no such file") || strings.Contains(err.Error(), "not exist") {
+			hint = "Hint: path not found. Use fs_search or fs_list to locate it, then retry with an exact path."
+		}
+		return fmt.Sprintf("ERROR: %v. %s [下一步：按提示调用工具重试（如 fs_read 正确路径 / fs_search），不要询问用户]", err, hint)
 	}
-	return out
+	return cropRunes(out, maxToolChars)
 }
 
 func logAgent(entry map[string]any) {
@@ -203,13 +471,47 @@ func logAgent(entry map[string]any) {
 	f.Write(append(b, '\n'))
 }
 
+// parsePseudoToolCall 容错：小模型有时把工具调用写成普通文本 JSON，
+// 这里识别并转成真正的 tool call 继续执行。
+func parsePseudoToolCall(content string) (string, string, bool) {
+	i := strings.Index(content, "{")
+	j := strings.LastIndex(content, "}")
+	if i < 0 || j <= i {
+		return "", "", false
+	}
+	var probe struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if json.Unmarshal([]byte(content[i:j+1]), &probe) != nil || probe.Name == "" {
+		return "", "", false
+	}
+	switch probe.Name {
+	case "fs_list", "fs_read", "fs_search", "sys_info":
+	default:
+		return "", "", false
+	}
+	args := "{}"
+	if len(probe.Arguments) > 0 {
+		if probe.Arguments[0] == '"' {
+			var s string
+			if json.Unmarshal(probe.Arguments, &s) == nil {
+				args = s
+			}
+		} else {
+			args = string(probe.Arguments)
+		}
+	}
+	return probe.Name, args, true
+}
+
 func agentRun(route string, task string) {
 	if task == "" {
 		fmt.Println("用法: nea do [-m auto|local|cloud] \"任务描述\"")
 		return
 	}
 	msgs := []apiMessage{
-		{Role: "system", Content: systemPrompt()},
+		{Role: "system", Content: systemPrompt() + agentPolicy},
 		{Role: "user", Content: task},
 	}
 	tools := agentTools()
@@ -237,6 +539,18 @@ func agentRun(route string, task string) {
 			return
 		}
 		m := ar.Choices[0].Message
+		if len(m.ToolCalls) == 0 {
+			if c, ok := m.Content.(string); ok {
+				if name, args, ok2 := parsePseudoToolCall(c); ok2 {
+					logAgent(map[string]any{"type": "pseudo_tool_call", "step": step, "name": name})
+					tc := apiToolCall{ID: fmt.Sprintf("pseudo-%d", step), Type: "function"}
+					tc.Function.Name = name
+					tc.Function.Arguments = args
+					m.ToolCalls = []apiToolCall{tc}
+					m.Content = ""
+				}
+			}
+		}
 		if len(m.ToolCalls) == 0 {
 			if c, ok := m.Content.(string); ok {
 				fmt.Println(c)
