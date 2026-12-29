@@ -904,6 +904,12 @@ func agentRun(route string, task string, yes bool) {
 		fmt.Println("用法: nea do [-y] [-m auto|local|cloud] \"任务描述\"")
 		return
 	}
+	if _, err := agentExec(route, task, yes, true); err != nil {
+		fmt.Println("[错误]", err)
+	}
+}
+
+func agentExec(route string, task string, yes bool, verbose bool) (string, error) {
 	var ttyReader *bufio.Reader
 	msgs := []apiMessage{
 		{Role: "system", Content: systemPrompt() + agentPolicy},
@@ -915,23 +921,19 @@ func agentRun(route string, task string, yes bool) {
 		b, _ := json.Marshal(req)
 		resp, err := http.Post(gatewayURL(), "application/json", bytes.NewReader(b))
 		if err != nil {
-			fmt.Println("[错误] 连不上 nead:", err)
-			return
+			return "", fmt.Errorf("连不上 nead: %v", err)
 		}
 		rb, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		var ar agentResp
 		if err := json.Unmarshal(rb, &ar); err != nil {
-			fmt.Println("[错误] 响应解析失败:", err, string(rb))
-			return
+			return "", fmt.Errorf("响应解析失败: %v %s", err, string(rb))
 		}
 		if ar.Error != nil {
-			fmt.Println("[错误]", ar.Error.Message)
-			return
+			return "", fmt.Errorf("%s", ar.Error.Message)
 		}
 		if len(ar.Choices) == 0 {
-			fmt.Println("[错误] 空响应:", string(rb))
-			return
+			return "", fmt.Errorf("空响应: %s", string(rb))
 		}
 		m := ar.Choices[0].Message
 		if len(m.ToolCalls) == 0 {
@@ -947,13 +949,15 @@ func agentRun(route string, task string, yes bool) {
 			}
 		}
 		if len(m.ToolCalls) == 0 {
+			answer := "(空)"
 			if c, ok := m.Content.(string); ok {
-				fmt.Println(c)
-			} else {
-				fmt.Println("(空)")
+				answer = c
+			}
+			if verbose {
+				fmt.Println(answer)
 			}
 			logAgent(map[string]any{"type": "final", "steps": step})
-			return
+			return answer, nil
 		}
 		msgs = append(msgs, apiMessage{Role: "assistant", Content: m.Content, ToolCalls: m.ToolCalls})
 		for _, tc := range m.ToolCalls {
@@ -961,7 +965,9 @@ func agentRun(route string, task string, yes bool) {
 			if r := []rune(argPreview); len(r) > 120 {
 				argPreview = string(r[:120]) + "…"
 			}
-			fmt.Printf("[step %d] %s %s → ", step, tc.Function.Name, argPreview)
+			if verbose {
+				fmt.Printf("[step %d] %s %s → ", step, tc.Function.Name, argPreview)
+			}
 			var out string
 			if isWriteTool(tc.Function.Name) && !yes {
 				if stdinIsTTY() {
@@ -986,11 +992,16 @@ func agentRun(route string, task string, yes bool) {
 			if r := []rune(short); len(r) > 60 {
 				short = string(r[:60]) + "…"
 			}
-			fmt.Println(short)
+			if verbose {
+				fmt.Println(short)
+			}
 			logAgent(map[string]any{"type": "tool", "step": step, "name": tc.Function.Name, "args": tc.Function.Arguments, "out_len": len(out)})
 			msgs = append(msgs, apiMessage{Role: "tool", ToolCallID: tc.ID, Content: out})
 		}
 	}
-	fmt.Println("[达到步数上限，停]")
+	if verbose {
+		fmt.Println("[达到步数上限，停]")
+	}
 	logAgent(map[string]any{"type": "max_steps"})
+	return "", fmt.Errorf("达到步数上限 (%d)", agentMaxSteps)
 }

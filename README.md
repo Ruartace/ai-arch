@@ -94,6 +94,15 @@ nea stats            # 本月/今日用量与预算占比
 - `nea rag status`：查看索引块数/文件数/维度
 - `nea rag "问题"`：检索 top-3 片段 → 拼 prompt → 回答（短走本地、长自动走云）；资料不足会直说
 
+## 矩阵任务队列（P3）
+
+- `nea queue add [-m route | -r 角色] "任务"`：入队（存 `~/.local/share/nea/queue/queue.jsonl`）
+- `nea queue list`：查看状态（pending/running/done/failed + 结果文件）
+- `nea queue run [--allow-write]`：一次性处理所有 pending（= `nea worker --once`）
+- `nea worker [--interval 30] [--allow-write]`：常驻轮询队列；夜批可用 `nohup nea worker &` 或 systemd timer
+- 后台/非交互模式下写操作默认被拒（安全）；要放行加 `--allow-write`
+- 结果落 `~/.local/share/nea/queue/results/<id>.md`；`worker.lock` 防并发；每步仍写 `agent-log.jsonl`
+
 ## 已知坑（这台机器）
 
 - **Vulkan 分块 prefill 会挂**：Intel UHD (JSL) 上栏杆，prompt 超过 ubatch 时分块 prefill 会 `device lost`。规避：`-c 2048 -ub 2048 -b 2048`（整块一次过），因此工具输出/聊天历史都压进 2048 上下文。

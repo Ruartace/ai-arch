@@ -341,6 +341,10 @@ func main() {
 		} else {
 			ragQuery(route, strings.Join(args[1:], " "))
 		}
+	case "queue":
+		runQueue(args[1:])
+	case "worker":
+		runWorker(args[1:])
 	default:
 		oneShot(route, args)
 	}
