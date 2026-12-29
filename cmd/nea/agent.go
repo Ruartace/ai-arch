@@ -36,10 +36,11 @@ type apiMessage struct {
 }
 
 type agentReq struct {
-	Model    string           `json:"model"`
-	Messages []apiMessage     `json:"messages"`
-	Tools    []map[string]any `json:"tools"`
-	Stream   bool             `json:"stream"`
+	Model       string           `json:"model"`
+	Messages    []apiMessage     `json:"messages"`
+	Tools       []map[string]any `json:"tools"`
+	Stream      bool             `json:"stream"`
+	Temperature float64          `json:"temperature"`
 }
 
 type agentResp struct {
@@ -185,7 +186,7 @@ func runTool(name, rawArgs string) string {
 		err = fmt.Errorf("unknown tool: %s", name)
 	}
 	if err != nil {
-		return "ERROR: " + err.Error()
+		return fmt.Sprintf("ERROR: %v. Hint: check the path and retry with an exact existing path.", err)
 	}
 	return out
 }
@@ -213,7 +214,7 @@ func agentRun(route string, task string) {
 	}
 	tools := agentTools()
 	for step := 1; step <= agentMaxSteps; step++ {
-		req := agentReq{Model: routeModel(route), Messages: msgs, Tools: tools, Stream: false}
+		req := agentReq{Model: routeModel(route), Messages: msgs, Tools: tools, Stream: false, Temperature: 0}
 		b, _ := json.Marshal(req)
 		resp, err := http.Post(gatewayURL(), "application/json", bytes.NewReader(b))
 		if err != nil {
