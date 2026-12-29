@@ -43,6 +43,18 @@ nea do "列出 ~/Projects/ai-arch 并一句话总结 README"   # 只读 agent（
 - `~/.config/nea/profile.md` + `~/.local/share/nea/memory.md`：人格与长期记忆
 - 数据：`~/.local/share/nea/usage.jsonl`（用量）、`llama-server.log`
 
+## KDE 热键浮窗（可选）
+
+- 脚本：`~/.local/bin/nea-float`（即 `kitty --class nea-float --title nea -e nea chat`）
+- 快捷键：系统设置 → 键盘 → 快捷键 → 添加 → 命令或脚本 → 填 `/home/rte/.local/bin/nea-float` → 绑定（如 Meta+A）
+- 窗口规则（可选）：系统设置 → 窗口管理 → 窗口规则 → 新增：窗口类 `nea-float` → 保持在上方（强制）+ 大小 720×460（强制）
+
+## 云路由
+
+- `~/.config/nea/nead.json` 的 `cloud` 段填 `base_url` / `model`（OpenAI 兼容）
+- `~/.config/nea/env` 写 `NEA_CLOUD_KEY=...`（chmod 600，不进 git）
+- 用法：`nea -m cloud "..."` 强制云；默认 auto = 先本地、本地不可用才降级云
+
 ## 已知坑（这台机器）
 
 - **Vulkan 分块 prefill 会挂**：Intel UHD (JSL) 上栏杆，prompt 超过 ubatch 时分块 prefill 会 `device lost`。规避：`-c 2048 -ub 2048 -b 2048`（整块一次过），因此工具输出/聊天历史都压进 2048 上下文。

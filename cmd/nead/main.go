@@ -407,6 +407,11 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		if _, ok := req["max_tokens"]; !ok {
 			req["max_tokens"] = s.cfg.Local.MaxTokens
 		}
+		if stream {
+			if _, ok := req["stream_options"]; !ok {
+				req["stream_options"] = map[string]any{"include_usage": true}
+			}
+		}
 		url = s.lm.base() + "/v1/chat/completions"
 	} else {
 		if s.cfg.Cloud.Model != "" {
