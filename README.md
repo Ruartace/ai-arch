@@ -103,6 +103,12 @@ nea stats            # 本月/今日用量与预算占比
 - 后台/非交互模式下写操作默认被拒（安全）；要放行加 `--allow-write`
 - 结果落 `~/.local/share/nea/queue/results/<id>.md`；`worker.lock` 防并发；每步仍写 `agent-log.jsonl`
 
+## 诊断与打磨（P4）
+
+- `nea doctor`：一键体检（二进制/配置/模型/云 env/网关/embed/RAG/写入白名单），异常项带 `→` 修复提示
+- 网关/云端错误会翻译成人话：连不上 nead → `systemctl --user start nead`；`local unavailable` → 看 `llama-server.log` 或 `nea -m cloud`；`budget exceeded` → 调 `budget.monthly_cloud_token_limit`
+- `nead` 云上游 `ResponseHeaderTimeout=90s` 防挂死；`healthz` 增加 `cloud_base_set` / `cloud_key_set` 便于排查
+
 ## 已知坑（这台机器）
 
 - **Vulkan 分块 prefill 会挂**：Intel UHD (JSL) 上栏杆，prompt 超过 ubatch 时分块 prefill 会 `device lost`。规避：`-c 2048 -ub 2048 -b 2048`（整块一次过），因此工具输出/聊天历史都压进 2048 上下文。

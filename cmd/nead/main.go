@@ -161,10 +161,10 @@ func (m *LocalManager) Ensure() error {
 	}
 	if m.p == nil {
 		if _, err := os.Stat(m.cfg.Local.LlamaServer); err != nil {
-			return fmt.Errorf("llama-server not found: %s", m.cfg.Local.LlamaServer)
+			return fmt.Errorf("llama-server not found: %s (build it: bash scripts/bootstrap.sh)", m.cfg.Local.LlamaServer)
 		}
 		if _, err := os.Stat(m.cfg.Local.Model); err != nil {
-			return fmt.Errorf("model not found: %s", m.cfg.Local.Model)
+			return fmt.Errorf("model not found: %s (run: ai-models list)", m.cfg.Local.Model)
 		}
 		lf, err := os.OpenFile(m.logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -333,11 +333,12 @@ type usageWrap struct {
 }
 
 type server struct {
-	cfg    *Config
-	lm     *LocalManager
-	usage  *usageStore
-	client *http.Client
-	apiKey string
+	cfg         *Config
+	lm          *LocalManager
+	usage       *usageStore
+	client      *http.Client
+	cloudClient *http.Client
+	apiKey      string
 }
 
 func (s *server) cloudReady() bool { return s.apiKey != "" && s.cfg.Cloud.BaseURL != "" }
@@ -353,9 +354,11 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
-		"ok":          true,
-		"local_up":    s.lm.Up(),
-		"cloud_ready": s.cloudReady(),
+		"ok":                      true,
+		"local_up":                s.lm.Up(),
+		"cloud_ready":             s.cloudReady(),
+		"cloud_base_set":          s.cfg.Cloud.BaseURL != "",
+		"cloud_key_set":           s.apiKey != "",
 		"cloud_tokens_this_month": s.usage.MonthCloudTokens(),
 	})
 }
@@ -524,6 +527,9 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		if authHeader != "" {
 			hreq.Header.Set("Authorization", authHeader)
 		}
+		if resolved == "cloud" {
+			return s.cloudClient.Do(hreq)
+		}
 		return s.client.Do(hreq)
 	}
 	resp, err := doUpstream()
@@ -614,7 +620,14 @@ func main() {
 	os.MkdirAll(cfg.DataDir, 0o755)
 	lm := newLocalManager(cfg)
 	us := newUsageStore(cfg.DataDir)
-	s := &server{cfg: cfg, lm: lm, usage: us, client: &http.Client{}, apiKey: os.Getenv(cfg.Cloud.APIKeyEnv)}
+	cloudClient := &http.Client{
+		Transport: &http.Transport{
+			ResponseHeaderTimeout: 90 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+			MaxIdleConnsPerHost:   4,
+		},
+	}
+	s := &server{cfg: cfg, lm: lm, usage: us, client: &http.Client{}, cloudClient: cloudClient, apiKey: os.Getenv(cfg.Cloud.APIKeyEnv)}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.healthz)

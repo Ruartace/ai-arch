@@ -110,13 +110,26 @@ func stdinIsTTY() bool {
 	return errno == 0
 }
 
+func errorHint(msg string) string {
+	if strings.Contains(msg, "local unavailable") {
+		return " （本地不可用：看 ~/.local/share/nea/llama-server.log；或临时用 nea -m cloud）"
+	}
+	if strings.Contains(msg, "budget exceeded") {
+		return " （本月云预算到顶；可在 ~/.config/nea/nead.json 调 budget.monthly_cloud_token_limit）"
+	}
+	if strings.Contains(msg, "cloud not configured") {
+		return " （在 ~/.config/nea/nead.json 填 cloud.base_url/model，并在 ~/.config/nea/env 写 NEA_CLOUD_KEY）"
+	}
+	return ""
+}
+
 func streamChat(messages []msg, route string) (string, error) {
 	reqBody := chatRequest{Model: routeModel(route), Messages: messages, Stream: true}
 	b, _ := json.Marshal(reqBody)
 	client := &http.Client{}
 	resp, err := client.Post(gatewayURL(), "application/json", bytes.NewReader(b))
 	if err != nil {
-		return "", fmt.Errorf("无法连接 nead（%s 起了吗？）: %v", gatewayAddr(), err)
+		return "", fmt.Errorf("无法连接 nead（%s）: %v —— 试试: systemctl --user start nead", gatewayAddr(), err)
 	}
 	defer resp.Body.Close()
 	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
@@ -125,9 +138,33 @@ func streamChat(messages []msg, route string) (string, error) {
 			Error struct {
 				Message string `json:"message"`
 			} `json:"error"`
+			Detail string `json:"detail"`
 		}
-		if json.Unmarshal(rb, &e) == nil && e.Error.Message != "" {
-			return "", fmt.Errorf("nead: %s", e.Error.Message)
+		if json.Unmarshal(rb, &e) == nil {
+			if e.Error.Message != "" {
+				return "", fmt.Errorf("nead: %s%s", e.Error.Message, errorHint(e.Error.Message))
+			}
+			if e.Detail != "" {
+				return "", fmt.Errorf("nead: %s", e.Detail)
+			}
+		}
+		if resp.StatusCode >= 400 {
+			cut := len(rb)
+			if cut > 200 {
+				cut = 200
+			}
+			return "", fmt.Errorf("nead HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rb[:cut])))
+		}
+		var c struct {
+			Choices []struct {
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal(rb, &c) == nil && len(c.Choices) > 0 && c.Choices[0].Message.Content != "" {
+			fmt.Println(c.Choices[0].Message.Content)
+			return c.Choices[0].Message.Content, nil
 		}
 		return string(rb), nil
 	}
@@ -333,6 +370,8 @@ func main() {
 		runRollback(args[1:])
 	case "stats":
 		runStats(args[1:])
+	case "doctor":
+		runDoctor(args[1:])
 	case "rag":
 		if len(args) >= 2 && args[1] == "index" {
 			ragIndex(args[2:])

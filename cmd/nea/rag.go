@@ -282,6 +282,10 @@ func ragQuery(route string, question string) {
 		ss = append(ss, scored{i, s})
 	}
 	sort.Slice(ss, func(a, b int) bool { return ss[a].s > ss[b].s })
+	if len(ss) == 0 {
+		fmt.Println("检索失败：索引维度与当前 embedding 模型不一致？请重建索引: nea rag index")
+		return
+	}
 	var sb strings.Builder
 	sb.WriteString("下面是从本地资料检索到的片段：\n")
 	for n := 0; n < ragTopK && n < len(ss); n++ {

@@ -905,7 +905,7 @@ func agentRun(route string, task string, yes bool) {
 		return
 	}
 	if _, err := agentExec(route, task, yes, true); err != nil {
-		fmt.Println("[错误]", err)
+		fmt.Println("[错误]", err.Error()+errorHint(err.Error()))
 	}
 }
 
@@ -919,9 +919,10 @@ func agentExec(route string, task string, yes bool, verbose bool) (string, error
 	for step := 1; step <= agentMaxSteps; step++ {
 		req := agentReq{Model: routeModel(route), Messages: msgs, Tools: tools, Stream: false, Temperature: 0}
 		b, _ := json.Marshal(req)
-		resp, err := http.Post(gatewayURL(), "application/json", bytes.NewReader(b))
+		aclient := &http.Client{Timeout: 10 * time.Minute}
+		resp, err := aclient.Post(gatewayURL(), "application/json", bytes.NewReader(b))
 		if err != nil {
-			return "", fmt.Errorf("连不上 nead: %v", err)
+			return "", fmt.Errorf("连不上 nead: %v —— 试试: systemctl --user start nead", err)
 		}
 		rb, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
