@@ -3,11 +3,13 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -23,7 +25,7 @@ const (
 	agentLogFile  = "agent-log.jsonl"
 )
 
-const agentPolicy = "\n\n[agent 规则] 工具调用失败时：不要反问用户、不要放弃，立即根据错误提示（如 Did you mean / 父目录列表）再次调用工具重试；只有在拿到结果或确认无法完成时才用文字回答。新建/整文件覆盖用 fs_write，局部修改优先 fs_edit，删文件/目录用 fs_trash（都会生成可用 nea undo 撤销的事务）；不要声称做了没有通过工具完成的事。"
+const agentPolicy = "\n\n[agent 规则] 工具调用失败时：不要反问用户、不要放弃，立即根据错误提示（如 Did you mean / 父目录列表）再次调用工具重试；只有在拿到结果或确认无法完成时才用文字回答。新建/整文件覆盖用 fs_write，局部修改优先 fs_edit，删文件/目录用 fs_trash（都会生成可用 nea undo 撤销的事务）；看服务/系统状态可用 run_cmd（仅白名单只读命令，无 shell）；不要声称做了没有通过工具完成的事。"
 
 type apiToolCall struct {
 	ID       string `json:"id"`
@@ -156,6 +158,24 @@ func agentTools() []map[string]any {
 						"path": map[string]any{"type": "string", "description": "File or directory path under an allowed root, ~ allowed"},
 					},
 					"required": []string{"path"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "run_cmd",
+				"description": "Run a whitelisted READ-ONLY command via argv array (no shell). Allowed: systemctl --user status <unit>, systemctl --failed, free -h, df -h, uname -a, ip addr, ss -tlnp, ps aux, git status/log/diff... Output truncated.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"argv": map[string]any{
+							"type":        "array",
+							"items":       map[string]any{"type": "string"},
+							"description": "Command and arguments as an array, e.g. [\"systemctl\",\"--user\",\"status\",\"nead\"]",
+						},
+					},
+					"required": []string{"argv"},
 				},
 			},
 		},
@@ -691,6 +711,109 @@ func toolFSTrash(args map[string]any) (string, error) {
 	return fmt.Sprintf("OK: moved %s to trash (txn=%s). Undo with: nea undo", abs, meta.ID), nil
 }
 
+var defaultCmdAllow = []string{
+	"systemctl status *",
+	"systemctl --user status *",
+	"systemctl --failed *",
+	"systemctl --user list-units *",
+	"systemctl --user is-active *",
+	"uname *",
+	"uptime",
+	"free -h",
+	"df -h *",
+	"lsblk",
+	"ip addr",
+	"ip route",
+	"ss -tlnp",
+	"ps aux",
+	"git status *",
+	"git log *",
+	"git diff *",
+}
+
+func cmdAllowList() []string {
+	var cfg struct {
+		CmdAllow []string `json:"cmd_allow"`
+	}
+	if b, err := os.ReadFile(filepath.Join(configDir(), "agent.json")); err == nil {
+		if json.Unmarshal(b, &cfg) == nil && len(cfg.CmdAllow) > 0 {
+			return cfg.CmdAllow
+		}
+	}
+	return defaultCmdAllow
+}
+
+func cmdAllowed(argv []string) bool {
+	if len(argv) == 0 {
+		return false
+	}
+	if strings.ContainsAny(argv[0], "/\\") {
+		return false
+	}
+	for _, entry := range cmdAllowList() {
+		toks := strings.Fields(entry)
+		if len(toks) == 0 {
+			continue
+		}
+		wild := toks[len(toks)-1] == "*"
+		need := toks
+		if wild {
+			need = toks[:len(toks)-1]
+		}
+		if len(argv) < len(need) {
+			continue
+		}
+		ok := true
+		for i := range need {
+			if argv[i] != need[i] {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		if wild || len(argv) == len(need) {
+			return true
+		}
+	}
+	return false
+}
+
+func toolRunCmd(args map[string]any) (string, error) {
+	rawArr, _ := args["argv"].([]any)
+	var argv []string
+	for _, item := range rawArr {
+		if s, ok := item.(string); ok {
+			argv = append(argv, s)
+		}
+	}
+	if len(argv) == 0 {
+		return "", fmt.Errorf("argv required, e.g. [\"systemctl\",\"--user\",\"status\",\"nead\"]")
+	}
+	if !cmdAllowed(argv) {
+		return "", fmt.Errorf("command not allowed: %v (only whitelisted read-only commands, e.g. systemctl --user status <unit>, free -h, df -h, ip addr)", argv)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	if h, err := os.UserHomeDir(); err == nil {
+		cmd.Dir = h
+	}
+	out, err := cmd.CombinedOutput()
+	s := string(out)
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("command timeout after 20s: %v", argv)
+		}
+		return cropRunes(s, maxToolChars) + "\n(exit error: " + err.Error() + ")", nil
+	}
+	if strings.TrimSpace(s) == "" {
+		return "(no output)", nil
+	}
+	return s, nil
+}
+
 func runTool(name, rawArgs string) string {
 	var m map[string]any
 	if rawArgs != "" {
@@ -715,6 +838,8 @@ func runTool(name, rawArgs string) string {
 		out, err = toolFSEdit(m)
 	case "fs_trash":
 		out, err = toolFSTrash(m)
+	case "run_cmd":
+		out, err = toolRunCmd(m)
 	default:
 		err = fmt.Errorf("unknown tool: %s", name)
 	}
@@ -756,7 +881,7 @@ func parsePseudoToolCall(content string) (string, string, bool) {
 		return "", "", false
 	}
 	switch probe.Name {
-	case "fs_list", "fs_read", "fs_search", "sys_info", "fs_write", "fs_edit", "fs_trash":
+	case "fs_list", "fs_read", "fs_search", "sys_info", "fs_write", "fs_edit", "fs_trash", "run_cmd":
 	default:
 		return "", "", false
 	}

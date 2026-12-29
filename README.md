@@ -80,6 +80,13 @@ nea stats            # 本月/今日用量与预算占比
 - `ai-models list` / `ai-models use <文件名.gguf>`：列出/切换本地模型（改 nead.json 并重启 nead）
 - `profile.md` 已精简（约 60 token），减少冷启动前缀重算
 
+## P3 · 受控命令与角色
+
+- `run_cmd`（agent 工具）：argv 数组执行、**无 shell**、只读白名单（默认 `systemctl --user status <unit>` / `--failed` / `free -h` / `df -h` / `uname -a` / `ip addr` / `ss -tlnp` / `ps aux` / `git status|log|diff`）；可在 `~/.config/nea/agent.json` 用 `cmd_allow` 覆盖（支持尾部 `*` 通配）；20s 超时、输出截断
+- 角色（矩阵第一步）：`nea -r reviewer "..."`（一次问答）、`nea do -r reviewer "任务"`（agent）、`nea chat -r router`（会话）
+  - 角色定义在 `nead.json` 的 `roles`：`system_suffix`（追加系统提示）、`route`（local/cloud/auto）、`max_tokens`
+  - 内置示例：`reviewer`（复核者，走云）、`router`（分类器，走本地只输出标签）
+
 ## 已知坑（这台机器）
 
 - **Vulkan 分块 prefill 会挂**：Intel UHD (JSL) 上栏杆，prompt 超过 ubatch 时分块 prefill 会 `device lost`。规避：`-c 2048 -ub 2048 -b 2048`（整块一次过），因此工具输出/聊天历史都压进 2048 上下文。

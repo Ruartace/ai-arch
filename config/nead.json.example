@@ -21,5 +21,17 @@
   },
   "auto": {
     "cloud_when_chars_over": 1200
+  },
+  "roles": {
+    "reviewer": {
+      "system_suffix": "你现在是复核者：检查给定内容/改动是否正确，只指出问题和结论，简短。",
+      "route": "cloud",
+      "max_tokens": 300
+    },
+    "router": {
+      "system_suffix": "你是路由器：只输出一个标签：local 或 cloud，不要输出其他文字。",
+      "route": "local",
+      "max_tokens": 4
+    }
   }
 }

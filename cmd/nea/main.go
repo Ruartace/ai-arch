@@ -65,6 +65,9 @@ func routeModel(route string) string {
 	case "local":
 		return "nea-local"
 	default:
+		if strings.HasPrefix(route, "role:") {
+			return "nea-role:" + strings.TrimPrefix(route, "role:")
+		}
 		return "nea-auto"
 	}
 }
@@ -265,14 +268,27 @@ func main() {
 		route = args[1]
 		args = args[2:]
 		if len(args) == 0 {
-			fmt.Println("用法: nea [-m auto|local|cloud] \"问题\"")
+			fmt.Println("用法: nea [-m auto|local|cloud | -r 角色] \"问题\"")
+			return
+		}
+	}
+	if len(args) >= 2 && args[0] == "-r" {
+		route = "role:" + args[1]
+		args = args[2:]
+		if len(args) == 0 {
+			fmt.Println("用法: nea [-m auto|local|cloud | -r 角色] \"问题\"")
 			return
 		}
 	}
 	switch args[0] {
 	case "chat":
-		if len(args) >= 3 && args[1] == "-m" {
-			route = args[2]
+		if len(args) >= 3 {
+			switch args[1] {
+			case "-m":
+				route = args[2]
+			case "-r":
+				route = "role:" + args[2]
+			}
 		}
 		chatLoop(route)
 	case "remember":
@@ -297,6 +313,11 @@ func main() {
 			case "-m":
 				if i+1 < len(rest) {
 					route = rest[i+1]
+					i++
+				}
+			case "-r":
+				if i+1 < len(rest) {
+					route = "role:" + rest[i+1]
 					i++
 				}
 			default:

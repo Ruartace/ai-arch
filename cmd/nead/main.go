@@ -46,13 +46,20 @@ type AutoCfg struct {
 	CloudWhenCharsOver int `json:"cloud_when_chars_over"`
 }
 
+type RoleCfg struct {
+	SystemSuffix string `json:"system_suffix"`
+	Route        string `json:"route"`
+	MaxTokens    int    `json:"max_tokens"`
+}
+
 type Config struct {
-	Listen  string    `json:"listen"`
-	DataDir string    `json:"data_dir"`
-	Local   LocalCfg  `json:"local"`
-	Cloud   CloudCfg  `json:"cloud"`
-	Budget  BudgetCfg `json:"budget"`
-	Auto    AutoCfg   `json:"auto"`
+	Listen  string             `json:"listen"`
+	DataDir string             `json:"data_dir"`
+	Local   LocalCfg           `json:"local"`
+	Cloud   CloudCfg           `json:"cloud"`
+	Budget  BudgetCfg          `json:"budget"`
+	Auto    AutoCfg            `json:"auto"`
+	Roles   map[string]RoleCfg `json:"roles"`
 }
 
 func expandHome(p string) string {
@@ -377,6 +384,27 @@ func promptChars(req map[string]any) int {
 	return total
 }
 
+func appendSystemSuffix(req map[string]any, suffix string) {
+	msgs, _ := req["messages"].([]any)
+	for i, m := range msgs {
+		mm, ok := m.(map[string]any)
+		if !ok {
+			continue
+		}
+		if r, _ := mm["role"].(string); r == "system" {
+			if c, ok := mm["content"].(string); ok {
+				mm["content"] = c + "\n\n" + suffix
+			} else {
+				mm["content"] = suffix
+			}
+			msgs[i] = mm
+			req["messages"] = msgs
+			return
+		}
+	}
+	req["messages"] = append([]any{map[string]any{"role": "system", "content": suffix}}, msgs...)
+}
+
 func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "POST only")
@@ -400,7 +428,31 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	case "nea-cloud":
 		route = "cloud"
 	}
+	var roleCfg *RoleCfg
+	if strings.HasPrefix(model, "nea-role:") {
+		name := strings.TrimPrefix(model, "nea-role:")
+		if rc, ok := s.cfg.Roles[name]; ok {
+			c := rc
+			roleCfg = &c
+			if c.Route != "" {
+				route = c.Route
+			}
+		} else {
+			writeErr(w, http.StatusBadRequest, "unknown role: "+name)
+			return
+		}
+	}
 	stream, _ := req["stream"].(bool)
+	if roleCfg != nil {
+		if roleCfg.SystemSuffix != "" {
+			appendSystemSuffix(req, roleCfg.SystemSuffix)
+		}
+		if roleCfg.MaxTokens > 0 {
+			if _, ok := req["max_tokens"]; !ok {
+				req["max_tokens"] = roleCfg.MaxTokens
+			}
+		}
+	}
 
 	resolved := ""
 	pc := promptChars(req)
