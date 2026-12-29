@@ -41,9 +41,16 @@ nea undo --list     # 看事务；nea undo 撤销最近一笔；nea undo <txn-id
 ## 写操作（M3-mini）
 
 - 只允许在 `~/.config/nea/agent.json` 的 `write_roots` 内写（默认 `~/Projects`），敏感路径仍拒
-- `fs_write`：创建/覆盖（覆盖前备份旧内容）；`fs_trash`：移入撤销区（非真删）
+- `fs_write`：创建/整文件覆盖（覆盖前备份旧内容，原子写）；`fs_edit`：局部替换（old→new 必须唯一）；`fs_trash`：文件或目录移入撤销区（非真删）
 - 交互模式下每次写前显示预览并询问 `[y/N]`；非交互模式必须加 `-y`，否则拒绝
 - 事务目录：`~/.local/share/nea/txn/`（`index.jsonl` + 每个事务的 backup/trashfile），撤销后目录改名 `.undone`
+- `nea undo --list`（摘要+最近 15 条，`--all` 看全部）；`nea undo --prune [days]` 清理已撤销事务目录（默认 7 天）
+
+## 快照 / 回滚（P1）
+
+- `nea snapshot [label]`：对 write_roots 做一次完整文件级快照，存 `~/.local/share/nea/snapshots/<id>/`（含 manifest.json）
+- `nea snapshot --list`：列出所有快照（id、时间、文件数、大小）
+- `nea rollback [-y] [--no-pre] <id>`：把 write_roots 恢复到快照状态（快照里没有的文件会被删掉）；回滚前自动再打一份 `pre-rollback` 快照做安全网
 
 ## 配置
 

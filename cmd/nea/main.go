@@ -257,7 +257,7 @@ func oneShot(route string, parts []string) {
 func main() {
 	args := os.Args[1:]
 	if len(args) == 0 {
-		fmt.Println("用法: nea [-m auto|local|cloud] \"问题\" | nea chat | nea remember \"文字\" | nea do [-y] \"任务\" | nea undo [--list|id]")
+		fmt.Println("用法: nea [-m auto|local|cloud] \"问题\" | nea chat | nea remember \"文字\" | nea do [-y] \"任务\" | nea undo [--list|--prune|id] | nea snapshot [--list] | nea rollback [-y] <id>")
 		return
 	}
 	route := "auto"
@@ -306,6 +306,10 @@ func main() {
 		agentRun(route, strings.Join(parts, " "), yes)
 	case "undo":
 		runUndo(args[1:])
+	case "snapshot":
+		runSnapshot(args[1:])
+	case "rollback":
+		runRollback(args[1:])
 	default:
 		oneShot(route, args)
 	}

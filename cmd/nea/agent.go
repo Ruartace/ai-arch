@@ -23,7 +23,7 @@ const (
 	agentLogFile  = "agent-log.jsonl"
 )
 
-const agentPolicy = "\n\n[agent 规则] 工具调用失败时：不要反问用户、不要放弃，立即根据错误提示（如 Did you mean / 父目录列表）再次调用工具重试；只有在拿到结果或确认无法完成时才用文字回答。写文件用 fs_write、删文件用 fs_trash（都会生成可用 nea undo 撤销的事务）；不要声称做了没有通过工具完成的事。"
+const agentPolicy = "\n\n[agent 规则] 工具调用失败时：不要反问用户、不要放弃，立即根据错误提示（如 Did you mean / 父目录列表）再次调用工具重试；只有在拿到结果或确认无法完成时才用文字回答。新建/整文件覆盖用 fs_write，局部修改优先 fs_edit，删文件/目录用 fs_trash（都会生成可用 nea undo 撤销的事务）；不要声称做了没有通过工具完成的事。"
 
 type apiToolCall struct {
 	ID       string `json:"id"`
@@ -132,12 +132,28 @@ func agentTools() []map[string]any {
 		{
 			"type": "function",
 			"function": map[string]any{
-				"name":        "fs_trash",
-				"description": "Move a file into the undoable trash (not permanent delete). Files inside allowed workspace roots only. Restore with `nea undo`.",
+				"name":        "fs_edit",
+				"description": "Replace exactly one occurrence of 'old' text with 'new' text inside a file (preferred for small modifications). Only inside allowed workspace roots. Creates an undoable transaction.",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"path": map[string]any{"type": "string", "description": "File path under an allowed root, ~ allowed"},
+						"old":  map[string]any{"type": "string", "description": "Exact text to find (must appear exactly once)"},
+						"new":  map[string]any{"type": "string", "description": "Replacement text"},
+					},
+					"required": []string{"path", "old", "new"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "fs_trash",
+				"description": "Move a file or directory into the undoable trash (not permanent delete). Inside allowed workspace roots only. Restore with `nea undo`.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": map[string]any{"type": "string", "description": "File or directory path under an allowed root, ~ allowed"},
 					},
 					"required": []string{"path"},
 				},
@@ -516,7 +532,9 @@ func writeAllowed(abs string) error {
 	return fmt.Errorf("write denied: %s is outside allowed roots (%s)", abs, strings.Join(writeRoots(), ", "))
 }
 
-func isWriteTool(name string) bool { return name == "fs_write" || name == "fs_trash" }
+func isWriteTool(name string) bool {
+	return name == "fs_write" || name == "fs_edit" || name == "fs_trash"
+}
 
 func toolFSWrite(args map[string]any) (string, error) {
 	p, _ := args["path"].(string)
@@ -551,10 +569,90 @@ func toolFSWrite(args map[string]any) (string, error) {
 	if meta.PrevExisted && meta.PrevMode != 0 {
 		mode = os.FileMode(meta.PrevMode)
 	}
-	if err := os.WriteFile(abs, []byte(content), mode); err != nil {
+	if err := atomicWrite(abs, []byte(content), mode); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("OK: wrote %s (%d bytes, txn=%s). Undo anytime with: nea undo", abs, len(content), meta.ID), nil
+}
+
+func atomicWrite(path string, data []byte, mode os.FileMode) error {
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".nea-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, mode); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func toolFSEdit(args map[string]any) (string, error) {
+	p, _ := args["path"].(string)
+	oldText, _ := args["old"].(string)
+	newText, _ := args["new"].(string)
+	if strings.TrimSpace(p) == "" || oldText == "" {
+		return "", fmt.Errorf("path and non-empty old required")
+	}
+	abs, err := filepath.Abs(expandTilde(p))
+	if err != nil {
+		return "", err
+	}
+	if isSensitivePath(abs) {
+		return "", fmt.Errorf("sensitive path denied: %s", abs)
+	}
+	if err := writeAllowed(abs); err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("no such file: %s%s", abs, parentListingHint(abs))
+		}
+		return "", err
+	}
+	if len(b) > maxReadBytes {
+		return "", fmt.Errorf("file too large to edit (>64KB): %s", abs)
+	}
+	s := string(b)
+	cnt := strings.Count(s, oldText)
+	if cnt == 0 {
+		return "", fmt.Errorf("old text not found in %s (read the file first and copy the exact text)", abs)
+	}
+	if cnt > 1 {
+		return "", fmt.Errorf("old text appears %d times in %s; include more context so it is unique", cnt, abs)
+	}
+	ns := strings.Replace(s, oldText, newText, 1)
+	if len(ns) > 64*1024 {
+		return "", fmt.Errorf("result too large (>64KB)")
+	}
+	meta, err := createTxnForWrite(abs)
+	if err != nil {
+		return "", err
+	}
+	mode := os.FileMode(0o644)
+	if meta.PrevExisted && meta.PrevMode != 0 {
+		mode = os.FileMode(meta.PrevMode)
+	}
+	if err := atomicWrite(abs, []byte(ns), mode); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("OK: edited %s (1 replacement, txn=%s). Undo with: nea undo", abs, meta.ID), nil
 }
 
 func toolFSTrash(args map[string]any) (string, error) {
@@ -580,7 +678,11 @@ func toolFSTrash(args map[string]any) (string, error) {
 		return "", err
 	}
 	if st.IsDir() {
-		return "", fmt.Errorf("fs_trash supports files only for now: %s", abs)
+		for _, root := range writeRoots() {
+			if abs == root {
+				return "", fmt.Errorf("refusing to trash an allowed root itself: %s", abs)
+			}
+		}
 	}
 	meta, err := createTxnForTrash(abs)
 	if err != nil {
@@ -609,6 +711,8 @@ func runTool(name, rawArgs string) string {
 		out, err = toolSysInfo(m)
 	case "fs_write":
 		out, err = toolFSWrite(m)
+	case "fs_edit":
+		out, err = toolFSEdit(m)
 	case "fs_trash":
 		out, err = toolFSTrash(m)
 	default:
@@ -652,7 +756,7 @@ func parsePseudoToolCall(content string) (string, string, bool) {
 		return "", "", false
 	}
 	switch probe.Name {
-	case "fs_list", "fs_read", "fs_search", "sys_info", "fs_write", "fs_trash":
+	case "fs_list", "fs_read", "fs_search", "sys_info", "fs_write", "fs_edit", "fs_trash":
 	default:
 		return "", "", false
 	}

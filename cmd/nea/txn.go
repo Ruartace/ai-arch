@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -87,17 +89,61 @@ func createTxnForTrash(abs string) (txnMeta, error) {
 	return meta, nil
 }
 
+func pruneUndone(days int) {
+	ents, err := os.ReadDir(txnRoot())
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
+	removed := 0
+	for _, e := range ents {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".undone") {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			if os.RemoveAll(filepath.Join(txnRoot(), name)) == nil {
+				removed++
+			}
+		}
+	}
+	fmt.Printf("已清理 %d 个已撤销事务目录（超过 %d 天）\n", removed, days)
+}
+
 func runUndo(args []string) {
 	listOnly := false
+	showAll := false
+	prune := false
+	pruneDays := 7
 	target := ""
-	for _, a := range args {
-		switch a {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
 		case "--list", "-l":
 			listOnly = true
+		case "--all", "-a":
+			showAll = true
+		case "--prune":
+			prune = true
+			if i+1 < len(args) {
+				if d, err := strconv.Atoi(args[i+1]); err == nil {
+					pruneDays = d
+					i++
+				}
+			}
 		default:
 			if target == "" {
-				target = a
+				target = args[i]
 			}
+		}
+	}
+	if prune {
+		pruneUndone(pruneDays)
+		if !listOnly && target == "" {
+			return
 		}
 	}
 	entries := readTxnIndex()
@@ -106,9 +152,19 @@ func runUndo(args []string) {
 			fmt.Println("(还没有事务)")
 			return
 		}
-		start := len(entries) - 10
-		if start < 0 {
-			start = 0
+		active := 0
+		for _, e := range entries {
+			if _, err := os.Stat(filepath.Join(txnRoot(), e.ID)); err == nil {
+				active++
+			}
+		}
+		fmt.Printf("共 %d 个事务：可撤销 %d / 已撤销 %d\n", len(entries), active, len(entries)-active)
+		start := 0
+		if !showAll && len(entries) > 15 {
+			start = len(entries) - 15
+		}
+		if start > 0 {
+			fmt.Printf("(仅显示最近 %d 条，--all 看全部)\n", len(entries)-start)
 		}
 		for _, e := range entries[start:] {
 			state := "可撤销"
