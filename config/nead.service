@@ -1,0 +1,12 @@
+[Unit]
+Description=nead - nea assistant gateway
+After=network.target
+
+[Service]
+ExecStart=%h/.local/bin/nead
+EnvironmentFile=-%h/.config/nea/env
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,284 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const defaultGateway = "http://127.0.0.1:8787"
+
+type msg struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type chatRequest struct {
+	Model    string `json:"model"`
+	Messages []msg  `json:"messages"`
+	Stream   bool   `json:"stream"`
+}
+
+type sseChunk struct {
+	Choices []struct {
+		Delta struct {
+			Content string `json:"content"`
+		} `json:"delta"`
+	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func home() string {
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+func configDir() string { return filepath.Join(home(), ".config", "nea") }
+func dataDir() string   { return filepath.Join(home(), ".local", "share", "nea") }
+
+func gatewayAddr() string {
+	if v := os.Getenv("NEA_GATEWAY"); v != "" {
+		return v
+	}
+	return defaultGateway
+}
+
+func gatewayURL() string {
+	return strings.TrimRight(gatewayAddr(), "/") + "/v1/chat/completions"
+}
+
+func routeModel(route string) string {
+	switch route {
+	case "cloud":
+		return "nea-cloud"
+	case "local":
+		return "nea-local"
+	default:
+		return "nea-auto"
+	}
+}
+
+func readFileOr(path, def string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return def
+	}
+	s := strings.TrimSpace(string(b))
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+func systemPrompt() string {
+	p := readFileOr(filepath.Join(configDir(), "profile.md"), "你是 nea，用户的个人 AI 助手。用中文简短回答。")
+	mem := strings.TrimSpace(readFileOr(filepath.Join(dataDir(), "memory.md"), ""))
+	if mem != "" {
+		p = strings.TrimSpace(p) + "\n\n[长期记忆]\n" + mem
+	}
+	return p
+}
+
+func remember(text string) error {
+	os.MkdirAll(dataDir(), 0o755)
+	f, err := os.OpenFile(filepath.Join(dataDir(), "memory.md"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = fmt.Fprintf(f, "- %s %s\n", time.Now().Format("2006-01-02"), text)
+	return err
+}
+
+func stdinIsTTY() bool {
+	fi, err := os.Stdin.Stat()
+	if err != nil {
+		return true
+	}
+	return fi.Mode()&os.ModeCharDevice != 0
+}
+
+func streamChat(messages []msg, route string) (string, error) {
+	reqBody := chatRequest{Model: routeModel(route), Messages: messages, Stream: true}
+	b, _ := json.Marshal(reqBody)
+	client := &http.Client{}
+	resp, err := client.Post(gatewayURL(), "application/json", bytes.NewReader(b))
+	if err != nil {
+		return "", fmt.Errorf("无法连接 nead（%s 起了吗？）: %v", gatewayAddr(), err)
+	}
+	defer resp.Body.Close()
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		rb, _ := io.ReadAll(resp.Body)
+		var e struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(rb, &e) == nil && e.Error.Message != "" {
+			return "", fmt.Errorf("nead: %s", e.Error.Message)
+		}
+		return string(rb), nil
+	}
+	var sb strings.Builder
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		data := strings.TrimPrefix(line, "data: ")
+		if data == "[DONE]" {
+			break
+		}
+		var ch sseChunk
+		if json.Unmarshal([]byte(data), &ch) != nil {
+			continue
+		}
+		if ch.Error != nil {
+			return sb.String(), fmt.Errorf("nead: %s", ch.Error.Message)
+		}
+		if len(ch.Choices) > 0 {
+			if d := ch.Choices[0].Delta.Content; d != "" {
+				fmt.Print(d)
+				sb.WriteString(d)
+			}
+		}
+	}
+	fmt.Println()
+	return sb.String(), nil
+}
+
+func trimHistory(h []msg) []msg {
+	const maxMsgs = 12
+	const maxChars = 6000
+	if len(h) > maxMsgs {
+		h = h[len(h)-maxMsgs:]
+	}
+	total := 0
+	for _, m := range h {
+		total += len(m.Content)
+	}
+	for len(h) > 1 && total > maxChars {
+		total -= len(h[0].Content)
+		h = h[1:]
+	}
+	return h
+}
+
+func chatLoop(route string) {
+	sys := systemPrompt()
+	var history []msg
+	in := bufio.NewScanner(os.Stdin)
+	fmt.Println("nea chat — /clear 清空 /remember <文字> 写长期记忆 /exit 退出")
+	for {
+		fmt.Print("\n你> ")
+		if !in.Scan() {
+			fmt.Println()
+			return
+		}
+		line := strings.TrimSpace(in.Text())
+		if line == "" {
+			continue
+		}
+		switch {
+		case line == "/exit" || line == "/quit":
+			return
+		case line == "/clear":
+			history = nil
+			fmt.Println("(已清空本轮上下文)")
+			continue
+		case strings.HasPrefix(line, "/remember "):
+			text := strings.TrimSpace(strings.TrimPrefix(line, "/remember "))
+			if text != "" {
+				if err := remember(text); err != nil {
+					fmt.Println("写入失败:", err)
+				} else {
+					fmt.Println("(已记住)")
+				}
+			}
+			continue
+		}
+		msgs := []msg{{Role: "system", Content: sys}}
+		msgs = append(msgs, history...)
+		msgs = append(msgs, msg{Role: "user", Content: line})
+		fmt.Print("nea> ")
+		reply, err := streamChat(msgs, route)
+		if err != nil {
+			fmt.Println("[错误]", err)
+			continue
+		}
+		history = append(history, msg{Role: "user", Content: line}, msg{Role: "assistant", Content: reply})
+		history = trimHistory(history)
+	}
+}
+
+func oneShot(route string, parts []string) {
+	instruction := strings.Join(parts, " ")
+	var content string
+	if !stdinIsTTY() {
+		b, _ := io.ReadAll(os.Stdin)
+		input := strings.TrimSpace(string(b))
+		if instruction == "" {
+			instruction = "请处理以下输入"
+		}
+		content = instruction + "\n\n---\n" + input
+	} else {
+		if instruction == "" {
+			fmt.Println("用法: nea [-m auto|local|cloud] \"问题\" | nea chat | nea remember \"文字\"")
+			return
+		}
+		content = instruction
+	}
+	msgs := []msg{{Role: "system", Content: systemPrompt()}, {Role: "user", Content: content}}
+	if _, err := streamChat(msgs, route); err != nil {
+		fmt.Println("[错误]", err)
+		os.Exit(1)
+	}
+}
+
+func main() {
+	args := os.Args[1:]
+	if len(args) == 0 {
+		fmt.Println("用法: nea [-m auto|local|cloud] \"问题\" | nea chat | nea remember \"文字\"")
+		return
+	}
+	route := "auto"
+	if len(args) >= 2 && args[0] == "-m" {
+		route = args[1]
+		args = args[2:]
+		if len(args) == 0 {
+			fmt.Println("用法: nea [-m auto|local|cloud] \"问题\"")
+			return
+		}
+	}
+	switch args[0] {
+	case "chat":
+		if len(args) >= 3 && args[1] == "-m" {
+			route = args[2]
+		}
+		chatLoop(route)
+	case "remember":
+		text := strings.Join(args[1:], " ")
+		if text == "" {
+			fmt.Println("用法: nea remember \"要记住的事\"")
+			return
+		}
+		if err := remember(text); err != nil {
+			fmt.Println("写入失败:", err)
+			os.Exit(1)
+		}
+		fmt.Println("(已记住)")
+	default:
+		oneShot(route, args)
+	}
+}

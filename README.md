@@ -1,0 +1,50 @@
+# ai-arch
+
+**nea** —— 袁鑫的 Arch Linux 个人 AI 助手（从零自建，无框架，Go 标准库零依赖）。
+
+## 架构
+
+```
+  nea CLI / kitty 浮窗 / 管道
+            │  OpenAI 兼容 (127.0.0.1:8787)
+            ▼
+      nead  网关: 路由 + 用量记账 + 月预算熔断
+        ├── local → llama-server (:18080) → Qwen3-1.7B Q4_K_M（Vulkan，按需启停）
+        └── cloud → 云 API（OpenAI 兼容，key 走环境变量）
+```
+
+- **nea**：CLI 入口（一问一答 / 交互 chat / 管道 / remember）
+- **nead**：常驻网关（systemd 用户服务），本地模型按需拉起、空闲自动杀
+- 模型：`~/.local/share/ai/models/Qwen3-1.7B-Q4_K_M.gguf`
+- 引擎：`~/.local/bin/llama-server`（llama.cpp，Vulkan + 本机指令集）
+
+## 目录
+
+- `cmd/nead` 网关；`cmd/nea` CLI
+- `config/profile.md` nea 的人格设定；`config/nead.json.example` 配置模板；`config/nead.service` systemd 单元
+- `scripts/bootstrap.sh` 新机一键复现
+- `docs/tool-radar.md` GitHub 工具雷达
+
+## 快速使用
+
+```bash
+nea "把 systemctl 列出失败服务的命令给我"
+nea chat                    # 交互会话（/clear /remember /exit）
+journalctl -b | nea "总结错误"
+nea remember "我的笔记本是 arch-rte，Vulkan 跑 llama.cpp"
+nea -m cloud "难题走云"
+```
+
+## 配置
+
+- `~/.config/nea/nead.json`：网关配置（云 API base_url/model、预算、本地参数）
+- `~/.config/nea/env`：`NEA_CLOUD_KEY=...`（chmod 600，别进 git）
+- `~/.config/nea/profile.md` + `~/.local/share/nea/memory.md`：人格与长期记忆
+- 数据：`~/.local/share/nea/usage.jsonl`（用量）、`llama-server.log`
+
+## 安全边界
+
+- 网关和 llama-server 都只监听 127.0.0.1
+- 云端 key 只经环境变量进进程，不落日志
+- 预算熔断：`monthly_cloud_token_limit` 超了直接 429
+- 本机的 sshd 已密钥登录、禁止密码
