@@ -42,12 +42,17 @@ type BudgetCfg struct {
 	MonthlyCloudTokenLimit int64 `json:"monthly_cloud_token_limit"`
 }
 
+type AutoCfg struct {
+	CloudWhenCharsOver int `json:"cloud_when_chars_over"`
+}
+
 type Config struct {
 	Listen  string    `json:"listen"`
 	DataDir string    `json:"data_dir"`
 	Local   LocalCfg  `json:"local"`
 	Cloud   CloudCfg  `json:"cloud"`
 	Budget  BudgetCfg `json:"budget"`
+	Auto    AutoCfg   `json:"auto"`
 }
 
 func expandHome(p string) string {
@@ -85,6 +90,9 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if cfg.Cloud.APIKeyEnv == "" {
 		cfg.Cloud.APIKeyEnv = "NEA_CLOUD_KEY"
+	}
+	if cfg.Auto.CloudWhenCharsOver == 0 {
+		cfg.Auto.CloudWhenCharsOver = 1200
 	}
 	if cfg.DataDir == "" {
 		h, _ := os.UserHomeDir()
@@ -345,6 +353,30 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func promptChars(req map[string]any) int {
+	total := 0
+	msgs, _ := req["messages"].([]any)
+	for _, m := range msgs {
+		mm, ok := m.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch c := mm["content"].(type) {
+		case string:
+			total += len([]rune(c))
+		case []any:
+			for _, part := range c {
+				if pm, ok := part.(map[string]any); ok {
+					if t, ok := pm["text"].(string); ok {
+						total += len([]rune(t))
+					}
+				}
+			}
+		}
+	}
+	return total
+}
+
 func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "POST only")
@@ -371,7 +403,11 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	stream, _ := req["stream"].(bool)
 
 	resolved := ""
+	pc := promptChars(req)
 	if route == "cloud" {
+		resolved = "cloud"
+	} else if route == "auto" && s.cloudReady() && s.cfg.Auto.CloudWhenCharsOver > 0 && pc > s.cfg.Auto.CloudWhenCharsOver {
+		log.Printf("auto: prompt %d chars > %d, routing to cloud", pc, s.cfg.Auto.CloudWhenCharsOver)
 		resolved = "cloud"
 	} else if err := s.lm.Ensure(); err == nil {
 		resolved = "local"

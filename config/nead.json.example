@@ -18,5 +18,8 @@
   },
   "budget": {
     "monthly_cloud_token_limit": 5000000
+  },
+  "auto": {
+    "cloud_when_chars_over": 1200
   }
 }

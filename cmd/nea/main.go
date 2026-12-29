@@ -310,6 +310,8 @@ func main() {
 		runSnapshot(args[1:])
 	case "rollback":
 		runRollback(args[1:])
+	case "stats":
+		runStats(args[1:])
 	default:
 		oneShot(route, args)
 	}

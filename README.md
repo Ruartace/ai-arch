@@ -36,6 +36,7 @@ nea -m cloud "难题走云"
 nea do "列出 ~/Projects/ai-arch 并一句话总结 README"   # 只读 agent（M2：fs_list/fs_read/fs_search/sys_info，日志 ~/.local/share/nea/agent-log.jsonl）
 nea do -y "在 ~/Projects/demo 下写 hello.txt 内容 hello"  # 写操作（先确认；-y 跳过交互确认）
 nea undo --list     # 看事务；nea undo 撤销最近一笔；nea undo <txn-id> 指定
+nea stats            # 本月/今日用量与预算占比
 ```
 
 ## 写操作（M3-mini）
@@ -69,7 +70,15 @@ nea undo --list     # 看事务；nea undo 撤销最近一笔；nea undo <txn-id
 
 - `~/.config/nea/nead.json` 的 `cloud` 段填 `base_url` / `model`（OpenAI 兼容）
 - `~/.config/nea/env` 写 `NEA_CLOUD_KEY=...`（chmod 600，不进 git）
-- 用法：`nea -m cloud "..."` 强制云；默认 auto = 先本地、本地不可用才降级云
+- 用法：`nea -m cloud "..."` 强制云；`nea -m local` 强制本地
+- 默认 auto：短对话走本地；prompt 超过 `auto.cloud_when_chars_over`（默认 1200 字）直接走云；本地不可用时降级云
+- 本地与云端用量都写 `usage.jsonl`；`nea stats` 看本月/今日（在 `agent.json` 配 `cloud_price_in_per_1m`/`cloud_price_out_per_1m` 可显示估算费用）
+
+## P2 小工具
+
+- `nea stats [--month YYYY-MM]`：本月 local/cloud 次数与 tokens、预算占比、今日统计
+- `ai-models list` / `ai-models use <文件名.gguf>`：列出/切换本地模型（改 nead.json 并重启 nead）
+- `profile.md` 已精简（约 60 token），减少冷启动前缀重算
 
 ## 已知坑（这台机器）
 
