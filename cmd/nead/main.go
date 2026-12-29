@@ -26,6 +26,7 @@ type LocalCfg struct {
 	Model           string   `json:"model"`
 	Port            int      `json:"port"`
 	ExtraArgs       []string `json:"extra_args"`
+	DisableThinking bool     `json:"disable_thinking"`
 	IdleTimeoutMin  int      `json:"idle_timeout_min"`
 	StartTimeoutSec int      `json:"start_timeout_sec"`
 }
@@ -380,6 +381,11 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	var url, authHeader string
 	if resolved == "local" {
 		req["model"] = "nea-local"
+		if s.cfg.Local.DisableThinking {
+			if _, ok := req["chat_template_kwargs"]; !ok {
+				req["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+			}
+		}
 		url = s.lm.base() + "/v1/chat/completions"
 	} else {
 		if s.cfg.Cloud.Model != "" {

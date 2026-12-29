@@ -231,7 +231,11 @@ func oneShot(route string, parts []string) {
 		if instruction == "" {
 			instruction = "请处理以下输入"
 		}
-		content = instruction + "\n\n---\n" + input
+		if input == "" {
+			content = instruction
+		} else {
+			content = instruction + "\n\n---\n" + input
+		}
 	} else {
 		if instruction == "" {
 			fmt.Println("用法: nea [-m auto|local|cloud] \"问题\" | nea chat | nea remember \"文字\"")

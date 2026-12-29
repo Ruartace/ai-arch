@@ -19,6 +19,8 @@ if [ ! -x "$HOME/.local/bin/llama-server" ]; then
     -DCMAKE_INSTALL_PREFIX="$HOME/.local"
   ninja -C build -j"$(nproc)"
   ninja -C build install
+  echo "$HOME/.local/lib" | sudo tee /etc/ld.so.conf.d/local-lib.conf >/dev/null
+  sudo ldconfig
 fi
 
 say "3/6 编译 nea / nead"

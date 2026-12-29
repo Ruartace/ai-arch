@@ -6,6 +6,7 @@
     "model": "~/.local/share/ai/models/Qwen3-1.7B-Q4_K_M.gguf",
     "port": 18080,
     "extra_args": ["-c", "4096", "-ngl", "99", "-t", "4", "--jinja"],
+    "disable_thinking": true,
     "idle_timeout_min": 10,
     "start_timeout_sec": 120
   },
