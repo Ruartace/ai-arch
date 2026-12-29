@@ -234,6 +234,10 @@ func oneShot(route string, parts []string) {
 		if input == "" {
 			content = instruction
 		} else {
+			r := []rune(input)
+			if len(r) > 600 {
+				input = "（输入过长，已截断，仅保留末尾 600 字）\n" + string(r[len(r)-600:])
+			}
 			content = instruction + "\n\n---\n" + input
 		}
 	} else {

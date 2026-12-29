@@ -10,4 +10,4 @@
 | 2026-12-29 | -fa on | 14.00 ± 0.59 | 3.55 ± 0.06 | 无差别 |
 | 2026-12-29 | -fa on + kv q8_0 | 13.99 ± 0.67 | 3.51 ± 0.06 | 无差别 |
 | 2026-12-29 | performance governor | 13.98 ± 0.59 | 3.57 ± 0.06 | 无差别，已回退 schedutil |
-| 2026-12-29 | CPU-only backend | — | — | 对比实验，待填（build-cpu 编译中） |
+| 2026-12-29 | CPU-only backend (-t 4, native) | 4.88 ± 0.01 | 3.54 ± 0.01 | tg 持平，prefill 慢 3 倍 → 定论保留 Vulkan |

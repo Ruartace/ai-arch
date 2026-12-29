@@ -27,6 +27,7 @@ type LocalCfg struct {
 	Port            int      `json:"port"`
 	ExtraArgs       []string `json:"extra_args"`
 	DisableThinking bool     `json:"disable_thinking"`
+	MaxTokens       int      `json:"max_tokens"`
 	IdleTimeoutMin  int      `json:"idle_timeout_min"`
 	StartTimeoutSec int      `json:"start_timeout_sec"`
 }
@@ -72,6 +73,9 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if cfg.Local.Port == 0 {
 		cfg.Local.Port = 8080
+	}
+	if cfg.Local.MaxTokens == 0 {
+		cfg.Local.MaxTokens = 384
 	}
 	if cfg.Local.IdleTimeoutMin == 0 {
 		cfg.Local.IdleTimeoutMin = 10
@@ -385,6 +389,9 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 			if _, ok := req["chat_template_kwargs"]; !ok {
 				req["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
 			}
+		}
+		if _, ok := req["max_tokens"]; !ok {
+			req["max_tokens"] = s.cfg.Local.MaxTokens
 		}
 		url = s.lm.base() + "/v1/chat/completions"
 	} else {
