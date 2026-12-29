@@ -286,6 +286,8 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("(已记住)")
+	case "do":
+		agentRun(route, strings.Join(args[1:], " "))
 	default:
 		oneShot(route, args)
 	}

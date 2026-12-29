@@ -219,6 +219,20 @@ func (m *LocalManager) Stop() {
 	m.stopLocked()
 }
 
+// HardKill kills any llama-server serving our model (managed or orphaned) and clears state.
+func (m *LocalManager) HardKill() {
+	if m.cfg.Local.Model != "" {
+		exec.Command("pkill", "-f", m.cfg.Local.Model).Run()
+	}
+	m.mu.Lock()
+	p := m.p
+	m.p = nil
+	m.mu.Unlock()
+	if p != nil {
+		<-p.done
+	}
+}
+
 func (m *LocalManager) Janitor(stop <-chan struct{}) {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
@@ -408,19 +422,43 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	upBody, _ := json.Marshal(req)
-	hreq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, url, bytes.NewReader(upBody))
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
+	doUpstream := func() (*http.Response, error) {
+		hreq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, url, bytes.NewReader(upBody))
+		if err != nil {
+			return nil, err
+		}
+		hreq.Header.Set("Content-Type", "application/json")
+		if authHeader != "" {
+			hreq.Header.Set("Authorization", authHeader)
+		}
+		return s.client.Do(hreq)
 	}
-	hreq.Header.Set("Content-Type", "application/json")
-	if authHeader != "" {
-		hreq.Header.Set("Authorization", authHeader)
-	}
-	resp, err := s.client.Do(hreq)
+	resp, err := doUpstream()
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "upstream: "+err.Error())
 		return
+	}
+	if resolved == "local" && resp.StatusCode >= 500 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if strings.Contains(string(errBody), "Compute error") {
+			log.Printf("local: compute error (vulkan?), hard-killing llama-server and retrying once")
+			s.lm.HardKill()
+			if eerr := s.lm.Ensure(); eerr != nil {
+				writeErr(w, http.StatusBadGateway, "local restart failed: "+eerr.Error())
+				return
+			}
+			resp, err = doUpstream()
+			if err != nil {
+				writeErr(w, http.StatusBadGateway, "upstream retry: "+err.Error())
+				return
+			}
+		} else {
+			w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+			w.WriteHeader(resp.StatusCode)
+			w.Write(errBody)
+			return
+		}
 	}
 	defer resp.Body.Close()
 
