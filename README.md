@@ -34,7 +34,16 @@ journalctl -b | nea "总结错误"
 nea remember "我的笔记本是 arch-rte，Vulkan 跑 llama.cpp"
 nea -m cloud "难题走云"
 nea do "列出 ~/Projects/ai-arch 并一句话总结 README"   # 只读 agent（M2：fs_list/fs_read/fs_search/sys_info，日志 ~/.local/share/nea/agent-log.jsonl）
+nea do -y "在 ~/Projects/demo 下写 hello.txt 内容 hello"  # 写操作（先确认；-y 跳过交互确认）
+nea undo --list     # 看事务；nea undo 撤销最近一笔；nea undo <txn-id> 指定
 ```
+
+## 写操作（M3-mini）
+
+- 只允许在 `~/.config/nea/agent.json` 的 `write_roots` 内写（默认 `~/Projects`），敏感路径仍拒
+- `fs_write`：创建/覆盖（覆盖前备份旧内容）；`fs_trash`：移入撤销区（非真删）
+- 交互模式下每次写前显示预览并询问 `[y/N]`；非交互模式必须加 `-y`，否则拒绝
+- 事务目录：`~/.local/share/nea/txn/`（`index.jsonl` + 每个事务的 backup/trashfile），撤销后目录改名 `.undone`
 
 ## 配置
 

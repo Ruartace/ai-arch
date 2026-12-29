@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
+	"unsafe"
 )
 
 const defaultGateway = "http://127.0.0.1:8787"
@@ -100,11 +102,9 @@ func remember(text string) error {
 }
 
 func stdinIsTTY() bool {
-	fi, err := os.Stdin.Stat()
-	if err != nil {
-		return true
-	}
-	return fi.Mode()&os.ModeCharDevice != 0
+	var t syscall.Termios
+	_, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, os.Stdin.Fd(), uintptr(syscall.TCGETS), uintptr(unsafe.Pointer(&t)), 0, 0, 0)
+	return errno == 0
 }
 
 func streamChat(messages []msg, route string) (string, error) {
@@ -257,7 +257,7 @@ func oneShot(route string, parts []string) {
 func main() {
 	args := os.Args[1:]
 	if len(args) == 0 {
-		fmt.Println("用法: nea [-m auto|local|cloud] \"问题\" | nea chat | nea remember \"文字\"")
+		fmt.Println("用法: nea [-m auto|local|cloud] \"问题\" | nea chat | nea remember \"文字\" | nea do [-y] \"任务\" | nea undo [--list|id]")
 		return
 	}
 	route := "auto"
@@ -287,7 +287,25 @@ func main() {
 		}
 		fmt.Println("(已记住)")
 	case "do":
-		agentRun(route, strings.Join(args[1:], " "))
+		yes := false
+		var parts []string
+		rest := args[1:]
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-y", "--yes":
+				yes = true
+			case "-m":
+				if i+1 < len(rest) {
+					route = rest[i+1]
+					i++
+				}
+			default:
+				parts = append(parts, rest[i])
+			}
+		}
+		agentRun(route, strings.Join(parts, " "), yes)
+	case "undo":
+		runUndo(args[1:])
 	default:
 		oneShot(route, args)
 	}

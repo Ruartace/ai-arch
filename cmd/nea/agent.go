@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -22,7 +23,7 @@ const (
 	agentLogFile  = "agent-log.jsonl"
 )
 
-const agentPolicy = "\n\n[agent 规则] 工具调用失败时：不要反问用户、不要放弃，立即根据错误提示（如 Did you mean / 父目录列表）再次调用工具重试；只有在拿到结果或确认无法完成时才用文字回答。"
+const agentPolicy = "\n\n[agent 规则] 工具调用失败时：不要反问用户、不要放弃，立即根据错误提示（如 Did you mean / 父目录列表）再次调用工具重试；只有在拿到结果或确认无法完成时才用文字回答。写文件用 fs_write、删文件用 fs_trash（都会生成可用 nea undo 撤销的事务）；不要声称做了没有通过工具完成的事。"
 
 type apiToolCall struct {
 	ID       string `json:"id"`
@@ -110,6 +111,35 @@ func agentTools() []map[string]any {
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "fs_write",
+				"description": "Write text content to a file (creates parent dirs; overwrite keeps an undoable backup). Only inside allowed workspace roots. Every write is a transaction undoable with `nea undo`.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path":    map[string]any{"type": "string", "description": "File path under an allowed root, ~ allowed"},
+						"content": map[string]any{"type": "string", "description": "Full text content to write"},
+					},
+					"required": []string{"path", "content"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "fs_trash",
+				"description": "Move a file into the undoable trash (not permanent delete). Files inside allowed workspace roots only. Restore with `nea undo`.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": map[string]any{"type": "string", "description": "File path under an allowed root, ~ allowed"},
+					},
+					"required": []string{"path"},
 				},
 			},
 		},
@@ -428,6 +458,137 @@ func toolFSSearch(args map[string]any) (string, error) {
 	return msg, nil
 }
 
+type agentCfg struct {
+	WriteRoots []string `json:"write_roots"`
+}
+
+func writeRoots() []string {
+	h, _ := os.UserHomeDir()
+	raw := []string{filepath.Join(h, "Projects")}
+	if b, err := os.ReadFile(filepath.Join(configDir(), "agent.json")); err == nil {
+		var c agentCfg
+		if json.Unmarshal(b, &c) == nil && len(c.WriteRoots) > 0 {
+			raw = raw[:0]
+			for _, r := range c.WriteRoots {
+				raw = append(raw, expandTilde(r))
+			}
+		}
+	}
+	var out []string
+	for _, r := range raw {
+		if a, err := filepath.Abs(r); err == nil {
+			out = append(out, a)
+		} else {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func writeAllowed(abs string) error {
+	probe := abs
+	for {
+		if _, err := os.Lstat(probe); err == nil {
+			break
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			break
+		}
+		probe = parent
+	}
+	resolved := abs
+	if r, err := filepath.EvalSymlinks(probe); err == nil {
+		if rest, rerr := filepath.Rel(probe, abs); rerr == nil {
+			resolved = filepath.Join(r, rest)
+		}
+	}
+	for _, root := range writeRoots() {
+		rel, err := filepath.Rel(root, resolved)
+		if err != nil {
+			continue
+		}
+		if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			continue
+		}
+		return nil
+	}
+	return fmt.Errorf("write denied: %s is outside allowed roots (%s)", abs, strings.Join(writeRoots(), ", "))
+}
+
+func isWriteTool(name string) bool { return name == "fs_write" || name == "fs_trash" }
+
+func toolFSWrite(args map[string]any) (string, error) {
+	p, _ := args["path"].(string)
+	content, _ := args["content"].(string)
+	if strings.TrimSpace(p) == "" {
+		return "", fmt.Errorf("path required")
+	}
+	if len(content) > 64*1024 {
+		return "", fmt.Errorf("content too large (%d bytes > 64KB)", len(content))
+	}
+	abs, err := filepath.Abs(expandTilde(p))
+	if err != nil {
+		return "", err
+	}
+	if isSensitivePath(abs) {
+		return "", fmt.Errorf("sensitive path denied: %s", abs)
+	}
+	if err := writeAllowed(abs); err != nil {
+		return "", err
+	}
+	if st, err := os.Stat(abs); err == nil && st.IsDir() {
+		return "", fmt.Errorf("is a directory: %s", abs)
+	}
+	meta, err := createTxnForWrite(abs)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return "", err
+	}
+	mode := os.FileMode(0o644)
+	if meta.PrevExisted && meta.PrevMode != 0 {
+		mode = os.FileMode(meta.PrevMode)
+	}
+	if err := os.WriteFile(abs, []byte(content), mode); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("OK: wrote %s (%d bytes, txn=%s). Undo anytime with: nea undo", abs, len(content), meta.ID), nil
+}
+
+func toolFSTrash(args map[string]any) (string, error) {
+	p, _ := args["path"].(string)
+	if strings.TrimSpace(p) == "" {
+		return "", fmt.Errorf("path required")
+	}
+	abs, err := filepath.Abs(expandTilde(p))
+	if err != nil {
+		return "", err
+	}
+	if isSensitivePath(abs) {
+		return "", fmt.Errorf("sensitive path denied: %s", abs)
+	}
+	if err := writeAllowed(abs); err != nil {
+		return "", err
+	}
+	st, err := os.Lstat(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("no such file: %s%s", abs, parentListingHint(abs))
+		}
+		return "", err
+	}
+	if st.IsDir() {
+		return "", fmt.Errorf("fs_trash supports files only for now: %s", abs)
+	}
+	meta, err := createTxnForTrash(abs)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("OK: moved %s to trash (txn=%s). Undo with: nea undo", abs, meta.ID), nil
+}
+
 func runTool(name, rawArgs string) string {
 	var m map[string]any
 	if rawArgs != "" {
@@ -446,6 +607,10 @@ func runTool(name, rawArgs string) string {
 		out, err = toolFSSearch(m)
 	case "sys_info":
 		out, err = toolSysInfo(m)
+	case "fs_write":
+		out, err = toolFSWrite(m)
+	case "fs_trash":
+		out, err = toolFSTrash(m)
 	default:
 		err = fmt.Errorf("unknown tool: %s", name)
 	}
@@ -487,7 +652,7 @@ func parsePseudoToolCall(content string) (string, string, bool) {
 		return "", "", false
 	}
 	switch probe.Name {
-	case "fs_list", "fs_read", "fs_search", "sys_info":
+	case "fs_list", "fs_read", "fs_search", "sys_info", "fs_write", "fs_trash":
 	default:
 		return "", "", false
 	}
@@ -505,11 +670,12 @@ func parsePseudoToolCall(content string) (string, string, bool) {
 	return probe.Name, args, true
 }
 
-func agentRun(route string, task string) {
+func agentRun(route string, task string, yes bool) {
 	if task == "" {
-		fmt.Println("用法: nea do [-m auto|local|cloud] \"任务描述\"")
+		fmt.Println("用法: nea do [-y] [-m auto|local|cloud] \"任务描述\"")
 		return
 	}
+	var ttyReader *bufio.Reader
 	msgs := []apiMessage{
 		{Role: "system", Content: systemPrompt() + agentPolicy},
 		{Role: "user", Content: task},
@@ -562,8 +728,31 @@ func agentRun(route string, task string) {
 		}
 		msgs = append(msgs, apiMessage{Role: "assistant", Content: m.Content, ToolCalls: m.ToolCalls})
 		for _, tc := range m.ToolCalls {
-			fmt.Printf("[step %d] %s %s → ", step, tc.Function.Name, tc.Function.Arguments)
-			out := runTool(tc.Function.Name, tc.Function.Arguments)
+			argPreview := tc.Function.Arguments
+			if r := []rune(argPreview); len(r) > 120 {
+				argPreview = string(r[:120]) + "…"
+			}
+			fmt.Printf("[step %d] %s %s → ", step, tc.Function.Name, argPreview)
+			var out string
+			if isWriteTool(tc.Function.Name) && !yes {
+				if stdinIsTTY() {
+					if ttyReader == nil {
+						ttyReader = bufio.NewReader(os.Stdin)
+					}
+					fmt.Printf("\n  写操作预览：%s %s\n确认执行？[y/N] ", tc.Function.Name, argPreview)
+					ans, _ := ttyReader.ReadString('\n')
+					ans = strings.ToLower(strings.TrimSpace(ans))
+					if ans == "y" || ans == "yes" {
+						out = runTool(tc.Function.Name, tc.Function.Arguments)
+					} else {
+						out = "ERROR: user denied this write operation. Do not retry it."
+					}
+				} else {
+					out = "ERROR: write tool requires confirmation. Non-interactive mode: ask the user to rerun with -y or do it interactively."
+				}
+			} else {
+				out = runTool(tc.Function.Name, tc.Function.Arguments)
+			}
 			short := strings.ReplaceAll(out, "\n", " ⏎ ")
 			if r := []rune(short); len(r) > 60 {
 				short = string(r[:60]) + "…"
