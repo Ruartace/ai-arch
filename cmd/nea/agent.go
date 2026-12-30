@@ -830,7 +830,7 @@ func agentExec(route string, task string, yes bool, verbose bool) (string, error
 		{Role: "system", Content: systemPrompt() + agentPolicy},
 		{Role: "user", Content: task},
 	}
-	return agentLoopCore(route, msgs, yes, verbose, true)
+	return agentLoopCore(route, msgs, yes, verbose, "")
 }
 
 func isJunkAnswer(s string) bool {
@@ -842,47 +842,159 @@ func isJunkAnswer(s string) bool {
 	return len(t) <= 24 && strings.Contains(t, "tool_call")
 }
 
+// streamAgentStep 发一次流式请求：verbose 时边收边打印正文，并聚合 tool_calls。
+func streamAgentStep(route string, msgs []apiMessage, tools []map[string]any, verbose bool, answerPrefix string) (string, []apiToolCall, error) {
+	req := agentReq{Model: routeModel(route), Messages: msgs, Tools: tools, Stream: true, Temperature: 0}
+	b, _ := json.Marshal(req)
+	client := &http.Client{Timeout: 10 * time.Minute}
+	resp, err := client.Post(gatewayURL(), "application/json", bytes.NewReader(b))
+	if err != nil {
+		return "", nil, fmt.Errorf("连不上 nead: %v —— 试试: systemctl --user start nead", err)
+	}
+	defer resp.Body.Close()
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		rb, _ := io.ReadAll(resp.Body)
+		var e struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			Detail string `json:"detail"`
+		}
+		if json.Unmarshal(rb, &e) == nil {
+			if e.Error.Message != "" {
+				return "", nil, fmt.Errorf("nead: %s", e.Error.Message)
+			}
+			if e.Detail != "" {
+				return "", nil, fmt.Errorf("nead: %s", e.Detail)
+			}
+		}
+		if resp.StatusCode >= 400 {
+			return "", nil, fmt.Errorf("nead HTTP %d: %s", resp.StatusCode, shortForLog(string(rb), 120))
+		}
+		var c struct {
+			Choices []struct {
+				Message apiMessage `json:"message"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal(rb, &c) == nil && len(c.Choices) > 0 {
+			m := c.Choices[0].Message
+			content := ""
+			if s, ok := m.Content.(string); ok {
+				content = s
+			}
+			if verbose && content != "" {
+				fmt.Print(answerPrefix + content + "\n")
+			}
+			return content, m.ToolCalls, nil
+		}
+		return string(rb), nil, nil
+	}
+	var content strings.Builder
+	tcMap := map[int]*apiToolCall{}
+	printed := false
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		data := strings.TrimPrefix(line, "data: ")
+		if data == "[DONE]" {
+			break
+		}
+		var ch struct {
+			Choices []struct {
+				Delta struct {
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						Index    int    `json:"index"`
+						ID       string `json:"id"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"delta"`
+			} `json:"choices"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal([]byte(data), &ch) != nil {
+			continue
+		}
+		if ch.Error != nil {
+			return content.String(), nil, fmt.Errorf("nead: %s", ch.Error.Message)
+		}
+		if len(ch.Choices) == 0 {
+			continue
+		}
+		d := ch.Choices[0].Delta
+		if d.Content != "" {
+			content.WriteString(d.Content)
+			if verbose {
+				if !printed {
+					fmt.Print(answerPrefix)
+					printed = true
+				}
+				fmt.Print(d.Content)
+			}
+		}
+		for _, tc := range d.ToolCalls {
+			cur, ok := tcMap[tc.Index]
+			if !ok {
+				cur = &apiToolCall{Type: "function"}
+				tcMap[tc.Index] = cur
+			}
+			if tc.ID != "" {
+				cur.ID = tc.ID
+			}
+			cur.Function.Name += tc.Function.Name
+			cur.Function.Arguments += tc.Function.Arguments
+		}
+	}
+	if verbose && printed {
+		fmt.Println()
+	}
+	var tcs []apiToolCall
+	for i := 0; ; i++ {
+		cur, ok := tcMap[i]
+		if !ok {
+			break
+		}
+		if cur.ID == "" {
+			cur.ID = fmt.Sprintf("call-%d", i)
+		}
+		tcs = append(tcs, *cur)
+	}
+	return content.String(), tcs, nil
+}
+
 // agentLoopCore 是带工具的多步循环：msgs 为完整对话起点（含 system/history/user）。
-func agentLoopCore(route string, msgs []apiMessage, yes bool, verbose bool, printFinal bool) (string, error) {
+// answerPrefix 为流式正文前缀（chat 用 "nea> "，do 用 ""）。
+func agentLoopCore(route string, msgs []apiMessage, yes bool, verbose bool, answerPrefix string) (string, error) {
 	var ttyReader *bufio.Reader
 	tools := agentTools()
 	for step := 1; step <= agentMaxSteps; step++ {
-		req := agentReq{Model: routeModel(route), Messages: msgs, Tools: tools, Stream: false, Temperature: 0}
-		b, _ := json.Marshal(req)
-		aclient := &http.Client{Timeout: 10 * time.Minute}
-		resp, err := aclient.Post(gatewayURL(), "application/json", bytes.NewReader(b))
+		content, tcs, err := streamAgentStep(route, msgs, tools, verbose, answerPrefix)
 		if err != nil {
-			return "", fmt.Errorf("连不上 nead: %v —— 试试: systemctl --user start nead", err)
+			return "", err
 		}
-		rb, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		var ar agentResp
-		if err := json.Unmarshal(rb, &ar); err != nil {
-			return "", fmt.Errorf("响应解析失败: %v %s", err, string(rb))
-		}
-		if ar.Error != nil {
-			return "", fmt.Errorf("%s", ar.Error.Message)
-		}
-		if len(ar.Choices) == 0 {
-			return "", fmt.Errorf("空响应: %s", string(rb))
-		}
-		m := ar.Choices[0].Message
-		if len(m.ToolCalls) == 0 {
-			if c, ok := m.Content.(string); ok {
-				if name, args, ok2 := parsePseudoToolCall(c); ok2 {
-					logAgent(map[string]any{"type": "pseudo_tool_call", "step": step, "name": name})
-					tc := apiToolCall{ID: fmt.Sprintf("pseudo-%d", step), Type: "function"}
-					tc.Function.Name = name
-					tc.Function.Arguments = args
-					m.ToolCalls = []apiToolCall{tc}
-					m.Content = ""
-				}
+		if len(tcs) == 0 {
+			if name, args, ok2 := parsePseudoToolCall(content); ok2 {
+				logAgent(map[string]any{"type": "pseudo_tool_call", "step": step, "name": name})
+				tc := apiToolCall{ID: fmt.Sprintf("pseudo-%d", step), Type: "function"}
+				tc.Function.Name = name
+				tc.Function.Arguments = args
+				tcs = []apiToolCall{tc}
+				content = ""
 			}
 		}
-		if len(m.ToolCalls) == 0 {
-			answer := "(空)"
-			if c, ok := m.Content.(string); ok {
-				answer = c
+		if len(tcs) == 0 {
+			answer := content
+			if strings.TrimSpace(answer) == "" {
+				answer = "(空)"
 			}
 			if isJunkAnswer(answer) && step < agentMaxSteps {
 				logAgent(map[string]any{"type": "junk_retry", "step": step})
@@ -892,14 +1004,11 @@ func agentLoopCore(route string, msgs []apiMessage, yes bool, verbose bool, prin
 				)
 				continue
 			}
-			if verbose && printFinal {
-				fmt.Println(answer)
-			}
 			logAgent(map[string]any{"type": "final", "steps": step})
 			return answer, nil
 		}
-		msgs = append(msgs, apiMessage{Role: "assistant", Content: m.Content, ToolCalls: m.ToolCalls})
-		for _, tc := range m.ToolCalls {
+		msgs = append(msgs, apiMessage{Role: "assistant", Content: content, ToolCalls: tcs})
+		for _, tc := range tcs {
 			argPreview := tc.Function.Arguments
 			if r := []rune(argPreview); len(r) > 120 {
 				argPreview = string(r[:120]) + "…"
@@ -952,9 +1061,5 @@ func chatAgentTurn(route string, history []msg, line string) (string, error) {
 		msgs = append(msgs, apiMessage{Role: h.Role, Content: h.Content})
 	}
 	msgs = append(msgs, apiMessage{Role: "user", Content: line})
-	answer, err := agentLoopCore(route, msgs, false, true, false)
-	if err == nil {
-		fmt.Printf("nea> %s\n", answer)
-	}
-	return answer, err
+	return agentLoopCore(route, msgs, false, true, "nea> ")
 }
