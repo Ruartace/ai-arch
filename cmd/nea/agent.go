@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	agentMaxSteps = 6
+	agentMaxSteps = 8
 	maxToolChars  = 1200
 	maxReadBytes  = 64 * 1024
 	agentLogFile  = "agent-log.jsonl"
@@ -412,6 +412,24 @@ func toolFSSearch(args map[string]any) (string, error) {
 
 type agentCfg struct {
 	WriteRoots []string `json:"write_roots"`
+	MaxSteps   int      `json:"max_steps"`
+}
+
+func agentStepLimit() int {
+	limit := agentMaxSteps
+	if b, err := os.ReadFile(filepath.Join(configDir(), "agent.json")); err == nil {
+		var c agentCfg
+		if json.Unmarshal(b, &c) == nil && c.MaxSteps > 0 {
+			limit = c.MaxSteps
+		}
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	return limit
 }
 
 func writeRoots() []string {
@@ -976,7 +994,8 @@ func streamAgentStep(route string, msgs []apiMessage, tools []map[string]any, ve
 func agentLoopCore(route string, msgs []apiMessage, yes bool, verbose bool, answerPrefix string) (string, error) {
 	var ttyReader *bufio.Reader
 	tools := agentTools()
-	for step := 1; step <= agentMaxSteps; step++ {
+	limit := agentStepLimit()
+	for step := 1; step <= limit; step++ {
 		content, tcs, err := streamAgentStep(route, msgs, tools, verbose, answerPrefix)
 		if err != nil {
 			return "", err
@@ -996,7 +1015,7 @@ func agentLoopCore(route string, msgs []apiMessage, yes bool, verbose bool, answ
 			if strings.TrimSpace(answer) == "" {
 				answer = "(空)"
 			}
-			if isJunkAnswer(answer) && step < agentMaxSteps {
+			if isJunkAnswer(answer) && step < limit {
 				logAgent(map[string]any{"type": "junk_retry", "step": step})
 				msgs = append(msgs,
 					apiMessage{Role: "assistant", Content: answer},
@@ -1051,7 +1070,7 @@ func agentLoopCore(route string, msgs []apiMessage, yes bool, verbose bool, answ
 		fmt.Println("[达到步数上限，停]")
 	}
 	logAgent(map[string]any{"type": "max_steps"})
-	return "", fmt.Errorf("达到步数上限 (%d)", agentMaxSteps)
+	return "", fmt.Errorf("达到步数上限 (%d)", limit)
 }
 
 // chatAgentTurn 是 chat 的一轮：带工具、带历史（历史只含对话文本，不含中间工具消息）。
