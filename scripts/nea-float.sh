@@ -5,4 +5,4 @@
 export GTK_IM_MODULE=fcitx
 export QT_IM_MODULE=fcitx
 export XMODIFIERS=@im=fcitx
-exec kitty --override linux_display_server=x11 --class nea-float --title nea -e "$HOME/.local/bin/nea" chat
+exec kitty --override linux_display_server=x11 --class nea-float --title "nea·本地" -e "$HOME/.local/bin/nea" chat

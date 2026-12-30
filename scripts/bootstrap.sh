@@ -31,6 +31,7 @@ mkdir -p "$HOME/.local/bin"
 (cd "$REPO" && go build -o "$HOME/.local/bin/nead" ./cmd/nead && go build -o "$HOME/.local/bin/nea" ./cmd/nea)
 install -m 755 "$REPO/scripts/ai-models.sh" "$HOME/.local/bin/ai-models"
 install -m 755 "$REPO/scripts/nea-float.sh" "$HOME/.local/bin/nea-float"
+install -m 755 "$REPO/scripts/nea-float-cloud.sh" "$HOME/.local/bin/nea-float-cloud"
 
 say "4/6 模型（Qwen3-1.7B Q4_K_M，约 1.1G）"
 MODEL="$HOME/.local/share/ai/models/Qwen3-1.7B-Q4_K_M.gguf"
