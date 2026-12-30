@@ -858,7 +858,7 @@ func agentExec(route string, task string, yes bool, verbose bool) (string, error
 		{Role: "system", Content: systemPrompt() + agentPolicy},
 		{Role: "user", Content: task},
 	}
-	return agentLoopCore(route, msgs, yes, verbose, "")
+	return agentLoopCore(route, msgs, yes, verbose, verbose, "")
 }
 
 func isJunkAnswer(s string) bool {
@@ -871,7 +871,7 @@ func isJunkAnswer(s string) bool {
 }
 
 // streamAgentStep 发一次流式请求：verbose 时边收边打印正文，并聚合 tool_calls。
-func streamAgentStep(route string, msgs []apiMessage, tools []map[string]any, verbose bool, answerPrefix string) (string, []apiToolCall, error) {
+func streamAgentStep(route string, msgs []apiMessage, tools []map[string]any, printAnswer bool, answerPrefix string) (string, []apiToolCall, error) {
 	req := agentReq{Model: routeModel(route), Messages: msgs, Tools: tools, Stream: true, Temperature: 0}
 	b, _ := json.Marshal(req)
 	client := &http.Client{Timeout: 10 * time.Minute}
@@ -910,7 +910,7 @@ func streamAgentStep(route string, msgs []apiMessage, tools []map[string]any, ve
 			if s, ok := m.Content.(string); ok {
 				content = s
 			}
-			if verbose && content != "" {
+			if printAnswer && content != "" {
 				fmt.Print(answerPrefix + content + "\n")
 			}
 			return content, m.ToolCalls, nil
@@ -961,7 +961,7 @@ func streamAgentStep(route string, msgs []apiMessage, tools []map[string]any, ve
 		d := ch.Choices[0].Delta
 		if d.Content != "" {
 			content.WriteString(d.Content)
-			if verbose {
+			if printAnswer {
 				if !printed {
 					fmt.Print(answerPrefix)
 					printed = true
@@ -982,7 +982,7 @@ func streamAgentStep(route string, msgs []apiMessage, tools []map[string]any, ve
 			cur.Function.Arguments += tc.Function.Arguments
 		}
 	}
-	if verbose && printed {
+	if printAnswer && printed {
 		fmt.Println()
 	}
 	var tcs []apiToolCall
@@ -1001,12 +1001,12 @@ func streamAgentStep(route string, msgs []apiMessage, tools []map[string]any, ve
 
 // agentLoopCore 是带工具的多步循环：msgs 为完整对话起点（含 system/history/user）。
 // answerPrefix 为流式正文前缀（chat 用 "nea> "，do 用 ""）。
-func agentLoopCore(route string, msgs []apiMessage, yes bool, verbose bool, answerPrefix string) (string, error) {
+func agentLoopCore(route string, msgs []apiMessage, yes bool, showTools bool, printAnswer bool, answerPrefix string) (string, error) {
 	var ttyReader *bufio.Reader
 	tools := agentTools()
 	limit := agentStepLimit(route)
 	for step := 1; step <= limit; step++ {
-		content, tcs, err := streamAgentStep(route, msgs, tools, verbose, answerPrefix)
+		content, tcs, err := streamAgentStep(route, msgs, tools, printAnswer, answerPrefix)
 		if err != nil {
 			return "", err
 		}
@@ -1042,7 +1042,7 @@ func agentLoopCore(route string, msgs []apiMessage, yes bool, verbose bool, answ
 			if r := []rune(argPreview); len(r) > 120 {
 				argPreview = string(r[:120]) + "…"
 			}
-			if verbose {
+			if showTools {
 				fmt.Printf("[step %d] %s %s → ", step, tc.Function.Name, argPreview)
 			}
 			var out string
@@ -1069,14 +1069,14 @@ func agentLoopCore(route string, msgs []apiMessage, yes bool, verbose bool, answ
 			if r := []rune(short); len(r) > 60 {
 				short = string(r[:60]) + "…"
 			}
-			if verbose {
+			if showTools {
 				fmt.Println(short)
 			}
 			logAgent(map[string]any{"type": "tool", "step": step, "name": tc.Function.Name, "args": tc.Function.Arguments, "out_len": len(out)})
 			msgs = append(msgs, apiMessage{Role: "tool", ToolCallID: tc.ID, Content: out})
 		}
 	}
-	if verbose {
+	if showTools {
 		fmt.Println("[达到步数上限，停]")
 	}
 	logAgent(map[string]any{"type": "max_steps"})
@@ -1090,5 +1090,5 @@ func chatAgentTurn(route string, history []msg, line string) (string, error) {
 		msgs = append(msgs, apiMessage{Role: h.Role, Content: h.Content})
 	}
 	msgs = append(msgs, apiMessage{Role: "user", Content: line})
-	return agentLoopCore(route, msgs, false, true, "nea> ")
+	return agentLoopCore(route, msgs, false, false, true, "nea> ")
 }
