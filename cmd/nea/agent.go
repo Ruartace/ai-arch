@@ -411,23 +411,33 @@ func toolFSSearch(args map[string]any) (string, error) {
 }
 
 type agentCfg struct {
-	WriteRoots []string `json:"write_roots"`
-	MaxSteps   int      `json:"max_steps"`
+	WriteRoots    []string `json:"write_roots"`
+	MaxSteps      int      `json:"max_steps"`
+	MaxStepsCloud int      `json:"max_steps_cloud"`
 }
 
-func agentStepLimit() int {
+func agentStepLimit(route string) int {
 	limit := agentMaxSteps
+	cloudLimit := 16
 	if b, err := os.ReadFile(filepath.Join(configDir(), "agent.json")); err == nil {
 		var c agentCfg
-		if json.Unmarshal(b, &c) == nil && c.MaxSteps > 0 {
-			limit = c.MaxSteps
+		if json.Unmarshal(b, &c) == nil {
+			if c.MaxSteps > 0 {
+				limit = c.MaxSteps
+			}
+			if c.MaxStepsCloud > 0 {
+				cloudLimit = c.MaxStepsCloud
+			}
 		}
+	}
+	if route == "cloud" {
+		limit = cloudLimit
 	}
 	if limit < 1 {
 		limit = 1
 	}
-	if limit > 20 {
-		limit = 20
+	if limit > 30 {
+		limit = 30
 	}
 	return limit
 }
@@ -994,7 +1004,7 @@ func streamAgentStep(route string, msgs []apiMessage, tools []map[string]any, ve
 func agentLoopCore(route string, msgs []apiMessage, yes bool, verbose bool, answerPrefix string) (string, error) {
 	var ttyReader *bufio.Reader
 	tools := agentTools()
-	limit := agentStepLimit()
+	limit := agentStepLimit(route)
 	for step := 1; step <= limit; step++ {
 		content, tcs, err := streamAgentStep(route, msgs, tools, verbose, answerPrefix)
 		if err != nil {

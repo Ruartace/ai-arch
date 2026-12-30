@@ -42,7 +42,7 @@ nea stats            # 本月/今日用量与预算占比
 ## 写操作（M3-mini）
 
 - 只允许在 `~/.config/nea/agent.json` 的 `write_roots` 内写（默认 `~/Projects`），敏感路径仍拒
-- `max_steps`：agent 单次任务最多工具步数（默认 8，可在 agent.json 调，1~20）；这是防失控护栏，不是思考
+- `max_steps`：本地/auto agent 单次任务最多工具步数（默认 8）；`max_steps_cloud`：云端步数上限（默认 16，云端能力强可放宽）；范围 1~30，在 agent.json 配。这是防失控护栏，不是思考
 - `fs_write`：创建/整文件覆盖（覆盖前备份旧内容，原子写）；`fs_edit`：局部替换（old→new 必须唯一）；`fs_trash`：文件或目录移入撤销区（非真删）
 - 交互模式下每次写前显示预览并询问 `[y/N]`；非交互模式必须加 `-y`，否则拒绝
 - 事务目录：`~/.local/share/nea/txn/`（`index.jsonl` + 每个事务的 backup/trashfile），撤销后目录改名 `.undone`
